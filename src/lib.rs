@@ -133,7 +133,7 @@ impl std::fmt::Display for PylonError {
             PylonError::InvalidShimOutput { op, detail } => {
                 write!(f, "PylonError(InvalidShimOutput {op}: {detail})")
             }
-            PylonError::DlOpenFailed { path,  source } => write!(
+            PylonError::DlOpenFailed { path, source } => write!(
                 f,
                 "There was a problem opening the `libpylon-cabi` shim library. The path was specified \
                 as {path:?}. You can force a specific path \
@@ -250,7 +250,7 @@ macro_rules! ensure_non_null_for {
 /// keeping the runtime alive between handle lifetimes, or deterministic
 /// teardown.
 pub mod runtime {
-    use crate::{runtime_impl, PylonResult, PylonVersion};
+    use crate::{PylonResult, PylonVersion, runtime_impl};
 
     /// Keeps the Pylon runtime alive for explicit lifecycle management.
     ///

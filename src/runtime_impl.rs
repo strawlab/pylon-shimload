@@ -1,6 +1,6 @@
 use std::sync::{Mutex, OnceLock};
 
-use crate::{shim_loader, PylonError, PylonResult};
+use crate::{PylonError, PylonResult, shim_loader};
 
 #[derive(Debug)]
 struct RuntimeState {

@@ -1,6 +1,6 @@
 #![cfg(feature = "stream")]
 use pylon_shimload::{
-    create_device, create_first_device, enumerate_devices, GrabOptions, PylonError, PylonResult,
+    GrabOptions, PylonError, PylonResult, create_device, create_first_device, enumerate_devices,
 };
 use tokio_stream::{StreamExt, StreamMap};
 

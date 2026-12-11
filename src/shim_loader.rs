@@ -8,7 +8,7 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::OnceLock;
 
-use crate::{PylonError, ShimError, EXPECTED_CABI_VERSION};
+use crate::{EXPECTED_CABI_VERSION, PylonError, ShimError};
 
 // Convenience alias used in type signatures below.
 type Err = *const c_char; // NULL = ok, non-NULL = malloc'd error string
@@ -316,9 +316,11 @@ pub(crate) fn check_err(err: *const std::ffi::c_char) -> Result<(), String> {
 /// Reads a malloc-allocated C string returned by the shim, frees it,
 /// and returns the Rust String.
 pub(crate) unsafe fn take_str(ptr: *mut std::ffi::c_char) -> String {
-    let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
-    (shim().pylon_cxx_free_str)(ptr);
-    s
+    unsafe {
+        let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        (shim().pylon_cxx_free_str)(ptr);
+        s
+    }
 }
 
 #[cfg(test)]
