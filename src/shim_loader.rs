@@ -168,7 +168,7 @@ impl std::ops::Deref for Shim {
     type Target = ShimApi;
 
     fn deref(&self) -> &Self::Target {
-        &self.api
+        self.api
     }
 }
 
@@ -276,10 +276,7 @@ fn init_shim_result() -> Result<Shim, PylonError> {
         }));
     }
 
-    Ok(Shim {
-        api: &api,
-        _lib: lib,
-    })
+    Ok(Shim { api, _lib: lib })
 }
 
 /// Returns a reference to the lazily-loaded shim.  Panics if the shim
