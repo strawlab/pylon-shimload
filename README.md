@@ -25,8 +25,8 @@ be straightforward.
 
 ## Platform support
 
-Linux (x86_64) and macOS (aarch64) are tested. Windows code exists in the crate,
-but is not currently tested.
+Linux (x86_64) and macOS (aarch64) are tested. Windows (x86_64) is supported
+and a precompiled shim is available, but it is less tested than the other two.
 
 ## Quick start
 
@@ -85,6 +85,18 @@ curl --fail -L -o libpylon-cabi.dylib "${SHIM_URL}"
 export "PYLON_CABI=$(pwd)/libpylon-cabi.dylib"
 ```
 
+### Windows (x86_64)
+
+In PowerShell. Windows libraries do not carry a `lib` prefix, so the shim is
+`pylon-cabi.dll` here.
+
+```powershell
+$ShimFilename = "pylon-cabi-v1-windows-x86_64-pylon_7.3.0.27189.dll"
+$ShimUrl = "https://strawlab.org/assets/libpylon-cabi/precompiled/$ShimFilename"
+Invoke-WebRequest -Uri $ShimUrl -OutFile pylon-cabi.dll
+$Env:PYLON_CABI = "$(Get-Location)\pylon-cabi.dll"
+```
+
 ## Compiling a shim
 
 The source code for the C ABI shim library is in the `libpylon-cabi` directory. It
@@ -134,6 +146,19 @@ at runtime. If they are not already discoverable on your system, set:
 An article like
 https://jorgen.tjer.no/post/2014/05/20/dt-rpath-ld-and-at-rpath-dyld/ which
 describes approaches that may avoid relying on `DYLD_LIBRARY_PATH`.
+
+### On Windows
+
+The shim needs the DLLs of the Pylon runtime it was built against, so that
+version of Pylon must be installed and its runtime directory (typically
+`C:\Program Files\Basler\pylon 7\Runtime\x64`) must be on the `PATH`. If it is
+not, Windows reports that the shim itself "could not be found", even though
+the file is there.
+
+```powershell
+$Env:PYLON_CABI = "$(Get-Location)\pylon-cabi.dll"
+cargo run --example show-version
+```
 
 ## Camera emulation
 
