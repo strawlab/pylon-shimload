@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/strawlab/pylon-shimload/compare/v0.1.2...v0.1.3) - 2026-12-11
+
+### Other
+
+- drop the outdated year from the copyright notice
+- add a notice about Basler pylon for compiled shims
+- add Windows examples to the README
+
 ## [0.1.2](https://github.com/strawlab/pylon-shimload/compare/v0.1.1...v0.1.2) - 2026-12-11
 
 ### Fixed
