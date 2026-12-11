@@ -10,7 +10,8 @@
 #       --output type=local,dest=libpylon-cabi/out \
 #       .
 #
-# Result: libpylon-cabi/out/libpylon-cabi.so
+# Result: libpylon-cabi/out/libpylon-cabi.so and, beside it,
+# PYLON-SHIM-NOTICE.txt. Publish the two together.
 #
 # Reproducibility: same Dockerfile + same PYLON_DEB_URL/SHA256 + same Debian
 # base tag => same .so.
@@ -53,7 +54,9 @@ RUN make PYLON_ROOT=/opt/pylon \
     && test -f libpylon-cabi.so \
     && ldd libpylon-cabi.so
 
-# Export stage: emits only the .so so `docker buildx build --output` writes
-# a single file to the host without docker cp or a running container.
+# Export stage: emits only the .so and the notice that has to travel with it,
+# so `docker buildx build --output` writes them to the host without docker cp
+# or a running container.
 FROM scratch AS export
 COPY --from=builder /work/libpylon-cabi.so /
+COPY libpylon-cabi/PYLON-SHIM-NOTICE.txt /

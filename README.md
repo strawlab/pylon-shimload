@@ -67,6 +67,9 @@ cargo run --example async-grab --features stream,tokio/rt-multi-thread
 Shims for different platforms and Pylon versions can be found at
 https://strawlab.org/assets/libpylon-cabi/precompiled/.
 
+A compiled shim comes with conditions that the source code does not: see
+[Basler pylon notice](#basler-pylon-notice) below.
+
 ### Linux (x86_64)
 
 ```bash
@@ -126,6 +129,14 @@ make -C libpylon-cabi PYLON_ROOT=/opt/pylon
 Reproducible Linux builds of the shim can be done with Docker. See
 `libpylon-cabi/Dockerfile` for details.
 
+### Distributing a shim you compiled
+
+A compiled shim is built against Basler's pylon. If you give one to others,
+on its own or bundled with your software, include
+[`libpylon-cabi/PYLON-SHIM-NOTICE.txt`](libpylon-cabi/PYLON-SHIM-NOTICE.txt)
+with it (the Docker build writes it next to the shim). Do not distribute pylon
+itself: Basler's license does not permit that.
+
 ## Running
 
 The location of the C ABI shim library can be specified to this crate using the
@@ -174,6 +185,28 @@ export PYLON_CAMEMU=2
 # in Windows Powershell
 $Env:PYLON_CAMEMU=2
 ```
+
+## Basler pylon notice
+
+Neither this crate nor a compiled shim contains pylon. To use them you must
+obtain the pylon Camera Software Suite from [Basler](https://www.baslerweb.com/)
+and accept Basler's pylon End-User License Agreement. Under that agreement
+pylon may only be used to operate Basler camera products.
+
+The pylon Camera Software Suite is Copyright (c) Basler AG, all rights
+reserved. "Basler" and "pylon" are names and trademarks of Basler AG and are
+used here only to say what this software works with. This project is not a
+Basler product and is not endorsed by, sponsored by or affiliated with Basler
+AG.
+
+Basler AG, its affiliates and its suppliers are excluded from all liability
+for any costs, losses or damages, and from any obligation to provide remedial
+actions, that may result from the use or the distribution of this software or
+of a compiled shim. Basler gives no warranty and no support for it; please
+direct questions to this repository's issue tracker, not to Basler.
+
+The full text that accompanies compiled shims is in
+[`libpylon-cabi/PYLON-SHIM-NOTICE.txt`](libpylon-cabi/PYLON-SHIM-NOTICE.txt).
 
 ## Code of conduct
 
