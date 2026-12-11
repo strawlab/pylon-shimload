@@ -22,9 +22,6 @@ libloading = "0.9"
 tokio = { version = "1", features = ["rt", "macros", "net"], optional = true }
 tokio-stream = { version = "0.1.8", optional = true }
 
-[target.'cfg(target_os = "windows")'.dependencies]
-winapi = { version = "0.3.9", optional = true, features = ["winbase", "winerror", "synchapi"]}
-
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "docsrs"]
 
@@ -32,7 +29,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 anyhow = "1"
 
 [features]
-stream = ["dep:tokio", "dep:tokio-stream", "dep:winapi"]
+stream = ["dep:tokio", "dep:tokio-stream"]
 
 [[example]]
 name = "async-grab"
