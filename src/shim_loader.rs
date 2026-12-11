@@ -184,6 +184,41 @@ fn init_shim() -> Shim {
         .unwrap_or_else(|e| panic!("{} failed to load shim: {}", env!["CARGO_PKG_NAME"], e))
 }
 
+/// Describe a failure to open the shim library at `path`.
+///
+/// `libloading` reports this as `DlOpen` on Unix and as `LoadLibraryExW` on
+/// Windows. Both become [`PylonError::DlOpenFailed`], which names the path.
+fn open_error(path: &std::ffi::OsStr, err: libloading::Error) -> PylonError {
+    let source = match err {
+        libloading::Error::DlOpen { source } => format!("{source}"),
+        libloading::Error::DlOpenUnknown | libloading::Error::LoadLibraryExWUnknown => {
+            "the operating system reported no reason".to_string()
+        }
+        libloading::Error::LoadLibraryExW { source } => {
+            let mut msg = format!("{source} (Windows error code {source:?})");
+            // Windows gives the same "module could not be found" error for a
+            // missing shim and for a shim whose own dependencies are missing.
+            if std::path::Path::new(path).is_file() {
+                msg.push_str(
+                    "\n\nThe shim library file exists, so a library it depends on could \
+                    probably not be found or loaded. Check that the Pylon runtime it was \
+                    built against is installed and that its DLLs are on the PATH.",
+                );
+            }
+            msg
+        }
+        other_err => {
+            return PylonError::new(format!(
+                "Unexpected error loading shim library {path:?}: {other_err:?}"
+            ));
+        }
+    };
+    PylonError::DlOpenFailed {
+        path: path.to_os_string(),
+        source,
+    }
+}
+
 /// Loads the shim library and resolves all symbols, returning an error if any step fails.
 fn init_shim_result() -> Result<Shim, PylonError> {
     let path = match std::env::var_os("PYLON_CABI") {
@@ -199,15 +234,8 @@ fn init_shim_result() -> Result<Shim, PylonError> {
 
     // SAFETY: we are loading a shared library that the maintainer has
     // published.  The caller is responsible for providing a valid path.
-    let lib = unsafe { libloading::Library::new(path_ref) }.map_err(|err| match err {
-        libloading::Error::DlOpen { source } => PylonError::DlOpenFailed {
-            path: path_ref.to_os_string(),
-            source: format!("{}", source),
-        },
-        other_err => PylonError::new(format!(
-            "Unexpected error loading shim library: {other_err:?}"
-        )),
-    })?;
+    let lib =
+        unsafe { libloading::Library::new(path_ref) }.map_err(|err| open_error(path_ref, err))?;
     let pylon_get_api = {
         let symbol = "pylon_shim_get_api";
         let s: libloading::Symbol<unsafe extern "C" fn() -> *const ShimApi> = unsafe {
@@ -294,4 +322,23 @@ pub(crate) unsafe fn take_str(ptr: *mut std::ffi::c_char) -> String {
     let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
     (shim().pylon_cxx_free_str)(ptr);
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shim that cannot be opened is reported with its path on every
+    /// platform, whichever error `libloading` uses there.
+    #[test]
+    fn open_failure_names_the_path() {
+        let path = std::ffi::OsString::from("no-such-directory/no-such-pylon-cabi-shim");
+        let err = unsafe { libloading::Library::new(&path) }
+            .map(|_| ())
+            .expect_err("a nonexistent library must not load");
+        match open_error(&path, err) {
+            PylonError::DlOpenFailed { path: reported, .. } => assert_eq!(reported, path),
+            other => panic!("expected DlOpenFailed, got {:?}", other),
+        }
+    }
 }
