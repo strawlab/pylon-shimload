@@ -16,6 +16,8 @@
 extern "C" {
 #endif
 
+/* Before changing this, read docs/breaking-changes.md: it lists the changes
+ * that are waiting for the next ABI version. */
 #define PYLON_CABI_VERSION 1
 
 typedef struct pylon_cabi_api pylon_cabi_api;

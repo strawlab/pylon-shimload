@@ -143,6 +143,11 @@ prints it.
 On Linux the shim also carries the SONAME `libpylon-cabi.so.<ABI version>`
 (shown by `readelf -d`), and on macOS the matching install name.
 
+### Changing the shim ABI
+
+Changes that need a new ABI version, or a breaking release of the crate, are
+collected in [`docs/breaking-changes.md`](docs/breaking-changes.md).
+
 ### Reproducible build of the shim
 
 Reproducible Linux builds of the shim can be done with Docker. See
