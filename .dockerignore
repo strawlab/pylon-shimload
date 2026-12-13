@@ -6,3 +6,4 @@ tests/
 scratch/
 *.md
 libpylon-cabi/out/
+libpylon-cabi/out-windows/

@@ -1,0 +1,55 @@
+#!/bin/sh
+# Cross-compiles pylon-cabi.dll for windows-x86_64 on Linux, using clang in its
+# MSVC-compatible mode. Used by Dockerfile.windows; see there for the inputs.
+#
+# usage: build-windows-cross.sh PYLON_DEV XWIN OUT_DLL
+#
+#   PYLON_DEV  the "Development" directory of a pylon installation for Windows
+#   XWIN       Microsoft's CRT and Windows SDK, as laid out by
+#              `cargo xwin cache xwin` in the "xwin" directory of its cache
+#   OUT_DLL    the file to write
+#
+# Environment: SOURCE_ID (the source revision recorded in the shim), CLANG_CL
+# and LLD_LINK (the commands to use, which may include arguments).
+set -eu
+
+PYLON_DEV="$1"
+XWIN="$2"
+OUT="$3"
+HERE="$(dirname "$0")"
+SOURCE_ID="${SOURCE_ID:-unknown}"
+CLANG_CL="${CLANG_CL:-clang-cl}"
+LLD_LINK="${LLD_LINK:-lld-link}"
+
+OBJ="$(mktemp -d)/libpylon-cabi.obj"
+
+# /imsvc: a directory of system headers, in which warnings are not reported.
+# /MD: pylon is built against the DLL version of Microsoft's C++ runtime, and
+# the shim passes C++ objects to it, so the shim has to use the same one.
+$CLANG_CL --target=x86_64-pc-windows-msvc \
+    /nologo /c /std:c++14 /EHsc /MD /O2 /W3 \
+    /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS \
+    "/DPYLON_CABI_SOURCE_ID=\"$SOURCE_ID\"" \
+    /imsvc "$XWIN/crt/include" \
+    /imsvc "$XWIN/sdk/include/ucrt" \
+    /imsvc "$XWIN/sdk/include/um" \
+    /imsvc "$XWIN/sdk/include/shared" \
+    /imsvc "$PYLON_DEV/include" \
+    /I "$HERE/include" \
+    "/Fo$OBJ" \
+    "$HERE/src/libpylon-cabi.cc"
+
+# /Brepro: a DLL normally records the time it was linked. This replaces the
+# timestamp with a hash of the contents, so that equal inputs give equal files.
+#
+# The exported functions are named here because the source does not mark them.
+$LLD_LINK /nologo /dll /Brepro /opt:ref /opt:icf \
+    "/out:$OUT" \
+    "/libpath:$XWIN/crt/lib/x86_64" \
+    "/libpath:$XWIN/sdk/lib/um/x86_64" \
+    "/libpath:$XWIN/sdk/lib/ucrt/x86_64" \
+    "/libpath:$PYLON_DEV/lib/x64" \
+    /export:pylon_cabi_get_api \
+    /export:pylon_shim_get_api \
+    /export:pylon_cabi_build_info \
+    "$OBJ"

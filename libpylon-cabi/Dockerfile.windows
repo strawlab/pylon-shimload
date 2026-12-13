@@ -1,0 +1,108 @@
+# syntax=docker/dockerfile:1.7
+#
+# Reproducible build of pylon-cabi.dll for windows-x86_64, cross-compiled on
+# Linux. No Windows is involved.
+#
+# pylon for Windows is a C++ library built with Microsoft's compiler, so the
+# shim must be built by a compiler that is compatible with it. GCC (MinGW) is
+# not. clang in its MSVC mode (clang-cl) is.
+#
+# Inputs:
+#   - clang and lld from the pinned Debian image.
+#   - The pylon SDK headers and import libraries, unpacked from Basler's pinned
+#     Windows installer.
+#   - Microsoft's C/C++ runtime (CRT) and Windows SDK headers and libraries,
+#     at pinned versions. cargo-xwin (https://github.com/rust-cross/cargo-xwin)
+#     downloads them from Microsoft during the build.
+#
+# By running this build you accept the Microsoft license at
+# https://go.microsoft.com/fwlink/?LinkId=2086102, which covers these files.
+#
+# Build (run from the repo root):
+#   docker buildx build \
+#       --build-arg SOURCE_ID="$(git describe --always --dirty --abbrev=12 --exclude '*')" \
+#       --file libpylon-cabi/Dockerfile.windows \
+#       --output type=local,dest=libpylon-cabi/out-windows \
+#       .
+#
+# Result: libpylon-cabi/out-windows/pylon-cabi.dll and, beside it,
+# PYLON-SHIM-NOTICE.txt. Publish the two together.
+
+# This is trixie-20261123-slim
+FROM debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS builder
+
+# This is an internal URL and not generally accessible. It is the full pylon
+# Camera Software Suite installer for Windows from Basler's website. (The
+# "pylon Runtime" installer does not contain the SDK.)
+ARG PYLON_EXE_URL=https://internal-static.strawlab.org/software/pylon/Basler_pylon_7.3.0.27189.exe
+ARG PYLON_EXE_SHA256=1673043bbed7ba1c61cae88458bdf12a3fcf845888abf8004277f4784758351f
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+           7zip \
+           ca-certificates \
+           clang-19 \
+           curl \
+           lld-19 \
+           msitools \
+           python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download Microsoft's CRT and Windows SDK with cargo-xwin. The versions are
+# pinned. If Microsoft stops offering one of them, this step fails; it does not
+# fall back to a different version.
+#
+# Running this step accepts the Microsoft license named at the top of this file.
+ARG CARGO_XWIN_URL=https://github.com/rust-cross/cargo-xwin/releases/download/v0.25.0/cargo-xwin-v0.25.0.x86_64-unknown-linux-musl.tar.gz
+ARG CARGO_XWIN_SHA256=0f09f9df77889309550cf868f38172b3adc103f6509078c1130c145fc3016a85
+ARG MSVC_CRT_VERSION=14.44.17.14
+ARG WINDOWS_SDK_VERSION=10.0.22621
+RUN curl --show-error --fail --silent --location "${CARGO_XWIN_URL}" -o /tmp/cargo-xwin.tar.gz \
+    && echo "${CARGO_XWIN_SHA256}  /tmp/cargo-xwin.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/cargo-xwin.tar.gz -C /usr/local/bin cargo-xwin \
+    && rm /tmp/cargo-xwin.tar.gz \
+    && XWIN_CACHE_DIR=/opt/xwin-cache XWIN_ARCH=x86_64 XWIN_VERSION=17 \
+       XWIN_CRT_VERSION="${MSVC_CRT_VERSION}" XWIN_SDK_VERSION="${WINDOWS_SDK_VERSION}" \
+       cargo-xwin cache xwin \
+    && test -f /opt/xwin-cache/xwin/crt/include/vcruntime.h \
+    && test -d /opt/xwin-cache/xwin/sdk/lib/um/x86_64
+
+# Download + verify the installer, then unpack the SDK from it. The installer
+# is a WiX Burn bundle: a cabinet holding one .msi per component. The bundle's
+# manifest (the file "0") gives the name of each numbered payload.
+COPY libpylon-cabi/burn-extract.py /work/burn-extract.py
+RUN mkdir /tmp/pylon && cd /tmp/pylon \
+    && curl --show-error --fail --silent "${PYLON_EXE_URL}" -o pylon.exe \
+    && echo "${PYLON_EXE_SHA256}  pylon.exe" | sha256sum -c - \
+    && python3 -I /work/burn-extract.py pylon.exe ux.cab attached.cab \
+    && rm pylon.exe \
+    && 7z x -y -oux ux.cab 0 > /dev/null \
+    && SDK_PAYLOAD="$(tr '>' '\n' < ux/0 | sed -n 's/.*FilePath="SDKs_x64\.msi".*SourcePath="\([^"]*\)".*/\1/p')" \
+    && test -n "${SDK_PAYLOAD}" \
+    && 7z x -y attached.cab "${SDK_PAYLOAD}" > /dev/null \
+    && msiextract -C sdk "${SDK_PAYLOAD}" > /dev/null \
+    && DEV="$(find sdk -type d -name Development | head -n 1)" \
+    && test -f "${DEV}/include/pylon/PylonIncludes.h" \
+    && test -d "${DEV}/lib/x64" \
+    && mv "${DEV}" /opt/pylon-dev \
+    && cd / && rm -rf /tmp/pylon
+
+# Stage shim sources.
+COPY libpylon-cabi/include/libpylon-cabi.h /work/include/libpylon-cabi.h
+COPY libpylon-cabi/src/libpylon-cabi.cc /work/src/libpylon-cabi.cc
+COPY libpylon-cabi/build-windows-cross.sh /work/build-windows-cross.sh
+
+# The source revision recorded in the shim. There is no repository inside the
+# build, so it is passed in.
+ARG SOURCE_ID=unknown
+
+WORKDIR /work
+RUN CLANG_CL="clang-19 --driver-mode=cl" LLD_LINK=lld-link-19 SOURCE_ID="${SOURCE_ID}" \
+    ./build-windows-cross.sh /opt/pylon-dev /opt/xwin-cache/xwin /work/pylon-cabi.dll \
+    && test -f pylon-cabi.dll
+
+FROM scratch AS export
+COPY --from=builder /work/pylon-cabi.dll /
+COPY libpylon-cabi/PYLON-SHIM-NOTICE.txt /

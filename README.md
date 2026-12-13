@@ -150,8 +150,17 @@ collected in [`docs/breaking-changes.md`](docs/breaking-changes.md).
 
 ### Reproducible build of the shim
 
-Reproducible Linux builds of the shim can be done with Docker. See
-`libpylon-cabi/Dockerfile` for details.
+Reproducible builds of the shim can be done with Docker or podman, on Linux,
+for two targets:
+
+- Linux (x86_64): see `libpylon-cabi/Dockerfile`.
+- Windows (x86_64): see `libpylon-cabi/Dockerfile.windows`. This cross-compiles
+  the shim on Linux with clang, so no Windows is needed to build it.
+
+The Windows build uses [cargo-xwin](https://github.com/rust-cross/cargo-xwin)
+to download Microsoft's C/C++ runtime and Windows SDK headers and libraries.
+By running that build you accept the Microsoft license at
+https://go.microsoft.com/fwlink/?LinkId=2086102.
 
 ### Distributing a shim you compiled
 
