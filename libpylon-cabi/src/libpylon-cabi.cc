@@ -27,9 +27,6 @@
  * Build information
  * ---------------------------------------------------------------------- */
 
-#define PYLON_CABI_STR2(x) #x
-#define PYLON_CABI_STR(x) PYLON_CABI_STR2(x)
-
 /* The build system sets this to the source revision the shim is built from. */
 #ifndef PYLON_CABI_SOURCE_ID
 #define PYLON_CABI_SOURCE_ID "unknown"
@@ -37,8 +34,11 @@
 
 #if defined(_WIN32)
 #define PYLON_CABI_OS "windows"
+#include <crtversion.h> /* _VC_CRT_*_VERSION */
+#include <sdkddkver.h>  /* WDK_NTDDI_VERSION */
 #elif defined(__APPLE__)
 #define PYLON_CABI_OS "macos"
+#include <Availability.h> /* __MAC_OS_X_VERSION_MAX_ALLOWED */
 #elif defined(__linux__)
 #define PYLON_CABI_OS "linux"
 #else
@@ -53,16 +53,137 @@
 #define PYLON_CABI_ARCH "unknown"
 #endif
 
-/* The pylon version here is the one in the SDK headers this shim was compiled
- * with. The pylon runtime that is loaded when the shim runs reports its own
- * version through pylon_get_version(). */
-static const char k_pylon_cabi_build_info[] =
-    "libpylon-cabi build-info:"
-    " abi=" PYLON_CABI_STR(PYLON_CABI_VERSION)
-    " pylon-sdk=" PYLON_VERSIONSTRING_MAJOR "." PYLON_VERSIONSTRING_MINOR "."
-        PYLON_VERSIONSTRING_SUBMINOR "." PYLON_VERSIONSTRING_BUILD
-    " target=" PYLON_CABI_OS "-" PYLON_CABI_ARCH
-    " source=" PYLON_CABI_SOURCE_ID;
+namespace {
+
+/* Assembles the build-info line while compiling, so that it is one constant
+ * string in the library, which `strings` can find. Several of the values are
+ * only available as numbers, which the preprocessor cannot format. */
+struct BuildInfo {
+    char text[384] = {};
+    size_t len = 0;
+
+    constexpr void str(const char *s)
+    {
+        while (*s) {
+            text[len++] = *s++;
+        }
+    }
+
+    constexpr void num(unsigned long v)
+    {
+        char digits[24] = {};
+        int n = 0;
+        do {
+            digits[n++] = static_cast<char>('0' + v % 10);
+            v /= 10;
+        } while (v);
+        while (n) {
+            text[len++] = digits[--n];
+        }
+    }
+
+    /* Eight hexadecimal digits. */
+    constexpr void hex32(unsigned long v)
+    {
+        for (int shift = 28; shift >= 0; shift -= 4) {
+            text[len++] = "0123456789ABCDEF"[(v >> shift) & 0xF];
+        }
+    }
+
+    /* A version of the form 150500 (15.5) or 110000 (11.0), as Apple uses. */
+    constexpr void apple_version(unsigned long v)
+    {
+        num(v / 10000);
+        str(".");
+        num(v / 100 % 100);
+        if (v % 100) {
+            str(".");
+            num(v % 100);
+        }
+    }
+};
+
+constexpr BuildInfo make_build_info()
+{
+    BuildInfo b;
+    b.str("libpylon-cabi build-info:");
+
+    b.str(" abi=");
+    b.num(PYLON_CABI_VERSION);
+
+    /* The pylon version here is the one in the SDK headers this shim was
+     * compiled with. The pylon runtime that is loaded when the shim runs
+     * reports its own version through pylon_get_version(). */
+    b.str(" pylon-sdk=" PYLON_VERSIONSTRING_MAJOR "." PYLON_VERSIONSTRING_MINOR "."
+          PYLON_VERSIONSTRING_SUBMINOR "." PYLON_VERSIONSTRING_BUILD);
+
+    b.str(" target=" PYLON_CABI_OS "-" PYLON_CABI_ARCH);
+
+    /* clang also defines the macros of the compiler it is compatible with
+     * (_MSC_VER or __GNUC__), so it is checked first. */
+    b.str(" compiler=");
+#if defined(__clang__)
+#if defined(__apple_build_version__)
+    b.str("apple-clang-");
+#else
+    b.str("clang-");
+#endif
+    b.num(__clang_major__);
+    b.str(".");
+    b.num(__clang_minor__);
+    b.str(".");
+    b.num(__clang_patchlevel__);
+#elif defined(_MSC_FULL_VER)
+    b.str("msvc-");
+    b.num(_MSC_FULL_VER);
+#elif defined(__GNUC__)
+    b.str("gcc-");
+    b.num(__GNUC__);
+    b.str(".");
+    b.num(__GNUC_MINOR__);
+    b.str(".");
+    b.num(__GNUC_PATCHLEVEL__);
+#else
+    b.str("unknown");
+#endif
+
+    /* The system headers and libraries the shim was built against. */
+#if defined(_WIN32)
+    /* The headers of the Windows SDK do not give its version number, only
+     * the Windows release it is for (NTDDI, e.g. 0A00000C). The build system
+     * can give the version number in PYLON_CABI_WINDOWS_SDK. */
+#if defined(PYLON_CABI_WINDOWS_SDK)
+    b.str(" os-sdk=windows-" PYLON_CABI_WINDOWS_SDK);
+#else
+    b.str(" os-sdk=windows-ntddi-");
+    b.hex32(WDK_NTDDI_VERSION);
+#endif
+    b.str(" crt=msvc-");
+    b.num(_VC_CRT_MAJOR_VERSION);
+    b.str(".");
+    b.num(_VC_CRT_MINOR_VERSION);
+    b.str(".");
+    b.num(_VC_CRT_BUILD_VERSION);
+#elif defined(__APPLE__)
+    b.str(" os-sdk=macos-");
+    b.apple_version(__MAC_OS_X_VERSION_MAX_ALLOWED);
+    /* The oldest macOS the shim is built to run on. */
+    b.str(" os-min=macos-");
+    b.apple_version(__MAC_OS_X_VERSION_MIN_REQUIRED);
+#elif defined(__GLIBC__)
+    b.str(" os-sdk=glibc-");
+    b.num(__GLIBC__);
+    b.str(".");
+    b.num(__GLIBC_MINOR__);
+#endif
+
+    b.str(" source=" PYLON_CABI_SOURCE_ID);
+    return b;
+}
+
+constexpr BuildInfo k_pylon_cabi_build_info = make_build_info();
+
+} // namespace
 
 /* -------------------------------------------------------------------------
  * Internal helpers
@@ -1056,7 +1177,7 @@ const pylon_shim_api *pylon_shim_get_api(void)
 
 const char *pylon_cabi_build_info(void)
 {
-    return k_pylon_cabi_build_info;
+    return k_pylon_cabi_build_info.text;
 }
 
 } /* extern "C" */

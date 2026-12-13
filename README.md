@@ -131,14 +131,25 @@ been renamed:
 
 ```console
 $ strings libpylon-cabi.so | grep build-info
-libpylon-cabi build-info: abi=1 pylon-sdk=7.3.0.19429 target=linux-x86_64 source=5313eb399fa8
+libpylon-cabi build-info: abi=1 pylon-sdk=7.3.0.19429 target=linux-x86_64 compiler=gcc-12.2.0 os-sdk=glibc-2.36 source=5313eb399fa8
 ```
 
-`pylon-sdk` is the version in the pylon headers the shim was compiled with,
-which can differ in its build number from the version of the pylon installer.
-`source` is the revision of this repository. The same line is available from
-Rust as `pylon_shimload::shim_info()`, and `cargo run --example show-version`
-prints it.
+The fields are:
+
+- `abi`: the ABI version of the shim.
+- `pylon-sdk`: the version in the pylon headers the shim was compiled with,
+  which can differ in its build number from the version of the pylon
+  installer.
+- `target`: the operating system and CPU the shim is for.
+- `compiler`: the compiler and its version.
+- `os-sdk`: the system headers and libraries the shim was built against:
+  glibc on Linux, the macOS SDK, or the Windows SDK.
+- `os-min` (macOS only): the oldest macOS the shim is built to run on.
+- `crt` (Windows only): the version of Microsoft's C/C++ runtime.
+- `source`: the revision of this repository.
+
+The same line is available from Rust as `pylon_shimload::shim_info()`, and
+`cargo run --example show-version` prints it.
 
 On Linux the shim also carries the SONAME `libpylon-cabi.so.<ABI version>`
 (shown by `readelf -d`), and on macOS the matching install name.

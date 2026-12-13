@@ -100,6 +100,7 @@ ARG SOURCE_ID=unknown
 
 WORKDIR /work
 RUN CLANG_CL="clang-19 --driver-mode=cl" LLD_LINK=lld-link-19 SOURCE_ID="${SOURCE_ID}" \
+    WINDOWS_SDK_VERSION="${WINDOWS_SDK_VERSION}" \
     ./build-windows-cross.sh /opt/pylon-dev /opt/xwin-cache/xwin /work/pylon-cabi.dll \
     && test -f pylon-cabi.dll
 

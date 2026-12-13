@@ -365,9 +365,11 @@ const pylon_cabi_api *pylon_cabi_get_api(void);
 const pylon_shim_api *pylon_shim_get_api(void);
 
 /* Describes this build of the shim: its ABI version, the pylon SDK it was
- * compiled against, its target platform and the source revision, as one line
- * starting with "libpylon-cabi build-info:". The string is static: do not free
- * it. Running `strings` on the library also finds it.
+ * compiled against, its target platform, the compiler, the system SDK and
+ * the source revision. It is one line that starts with
+ * "libpylon-cabi build-info:", followed by key=value fields separated by
+ * spaces. Which fields there are depends on the platform. The string is
+ * static: do not free it. Running `strings` on the library also finds it.
  *
  * This symbol is not part of the API table, and shims built before it was
  * added do not have it. Loaders must treat it as optional. */

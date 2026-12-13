@@ -9,8 +9,10 @@
 #              `cargo xwin cache xwin` in the "xwin" directory of its cache
 #   OUT_DLL    the file to write
 #
-# Environment: SOURCE_ID (the source revision recorded in the shim), CLANG_CL
-# and LLD_LINK (the commands to use, which may include arguments).
+# Environment: SOURCE_ID (the source revision recorded in the shim),
+# WINDOWS_SDK_VERSION (the version of the Windows SDK in XWIN, also recorded
+# in the shim), CLANG_CL and LLD_LINK (the commands to use, which may include
+# arguments).
 set -eu
 
 PYLON_DEV="$1"
@@ -18,10 +20,17 @@ XWIN="$2"
 OUT="$3"
 HERE="$(dirname "$0")"
 SOURCE_ID="${SOURCE_ID:-unknown}"
+WINDOWS_SDK_VERSION="${WINDOWS_SDK_VERSION:-}"
 CLANG_CL="${CLANG_CL:-clang-cl}"
 LLD_LINK="${LLD_LINK:-lld-link}"
 
 OBJ="$(mktemp -d)/libpylon-cabi.obj"
+
+# The headers of the Windows SDK do not say which version it is.
+SDK_DEFINE=""
+if [ -n "$WINDOWS_SDK_VERSION" ]; then
+    SDK_DEFINE="/DPYLON_CABI_WINDOWS_SDK=\"$WINDOWS_SDK_VERSION\""
+fi
 
 # /imsvc: a directory of system headers, in which warnings are not reported.
 # /MD: pylon is built against the DLL version of Microsoft's C++ runtime, and
@@ -30,6 +39,7 @@ $CLANG_CL --target=x86_64-pc-windows-msvc \
     /nologo /c /std:c++14 /EHsc /MD /O2 /W3 \
     /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS \
     "/DPYLON_CABI_SOURCE_ID=\"$SOURCE_ID\"" \
+    $SDK_DEFINE \
     /imsvc "$XWIN/crt/include" \
     /imsvc "$XWIN/sdk/include/ucrt" \
     /imsvc "$XWIN/sdk/include/um" \
