@@ -1,6 +1,7 @@
 #!/bin/sh
-# Cross-compiles libpylon-cabi.dylib for macos-aarch64 on Linux with clang and
-# lld. Used by Dockerfile.macos; see there for the inputs.
+# Cross-compiles a universal libpylon-cabi.dylib for macOS (aarch64 and
+# x86_64) on Linux with clang and lld. Used by Dockerfile.macos; see there for
+# the inputs.
 #
 # usage: build-macos-cross.sh PYLON_FW MACOS_SDK OUT_DYLIB
 #
@@ -9,8 +10,8 @@
 #   OUT_DYLIB  the file to write
 #
 # Environment: SOURCE_ID (the source revision recorded in the shim), CLANGXX
-# (the compiler to use; it must be able to find lld), MACOS_MIN (the oldest
-# macOS to support).
+# (the compiler to use; it must be able to find lld), LLVM_LIPO (the tool that
+# joins the two architectures), MACOS_MIN (the oldest macOS to support).
 set -eu
 
 PYLON_FW="$1"
@@ -19,7 +20,9 @@ OUT="$3"
 HERE="$(dirname "$0")"
 SOURCE_ID="${SOURCE_ID:-unknown}"
 CLANGXX="${CLANGXX:-clang++}"
-# pylon 7.3 for macOS itself supports macOS 11.0 and later.
+LLVM_LIPO="${LLVM_LIPO:-llvm-lipo}"
+# pylon 7.3 for macOS itself supports macOS 11.0 and later, on both
+# architectures.
 MACOS_MIN="${MACOS_MIN:-11.0}"
 
 # The ABI version is the major version in the install name. It is read from
@@ -39,7 +42,18 @@ test -n "$ABI"
 #
 # On arm64, macOS only loads signed code. lld adds an ad hoc signature, which
 # needs no identity and depends only on the contents of the file.
-"$CLANGXX" --target="arm64-apple-macos$MACOS_MIN" \
+#
+# pylon.framework and the macOS SDK both cover arm64 and x86_64. The shim is
+# built once for each and the two are then joined into one universal file,
+# from which macOS loads the part that matches the running program.
+#
+# Each part is written under the name of the final file, because lld records
+# the file name in the signature.
+TMP="$(mktemp -d)"
+NAME="$(basename "$OUT")"
+for ARCH in arm64 x86_64; do
+mkdir "$TMP/$ARCH"
+"$CLANGXX" --target="$ARCH-apple-macos$MACOS_MIN" \
     -isysroot "$MACOS_SDK" \
     -std=c++14 -fPIC -O2 -Wall \
     "-DPYLON_CABI_SOURCE_ID=\"$SOURCE_ID\"" \
@@ -55,5 +69,8 @@ test -n "$ABI"
     -lpylonutility \
     -lGCBase_gcc_v3_1_Basler_pylon \
     -lGenApi_gcc_v3_1_Basler_pylon \
-    -o "$OUT" \
+    -o "$TMP/$ARCH/$NAME" \
     "$HERE/src/libpylon-cabi.cc"
+done
+
+"$LLVM_LIPO" -create "$TMP/arm64/$NAME" "$TMP/x86_64/$NAME" -output "$OUT"

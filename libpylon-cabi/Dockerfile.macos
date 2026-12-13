@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 #
-# Reproducible build of libpylon-cabi.dylib for macos-aarch64, cross-compiled
-# on Linux. No Mac is involved.
+# Reproducible build of a universal libpylon-cabi.dylib for macOS (aarch64 and
+# x86_64), cross-compiled on Linux. No Mac is involved.
 #
 # Inputs:
 #   - clang and lld from the pinned Debian image.
@@ -36,6 +36,7 @@ RUN apt-get update \
            cpio \
            curl \
            lld-19 \
+           llvm-19 \
            xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
@@ -93,7 +94,7 @@ COPY libpylon-cabi/build-macos-cross.sh /work/build-macos-cross.sh
 ARG SOURCE_ID=unknown
 
 WORKDIR /work
-RUN CLANGXX=clang++-19 SOURCE_ID="${SOURCE_ID}" \
+RUN CLANGXX=clang++-19 LLVM_LIPO=llvm-lipo-19 SOURCE_ID="${SOURCE_ID}" \
     ./build-macos-cross.sh /opt/pylon-macos/pylon.framework /opt/macos-sdk /work/libpylon-cabi.dylib \
     && test -f libpylon-cabi.dylib
 

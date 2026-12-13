@@ -27,6 +27,8 @@ be straightforward.
 
 Linux (x86_64) and macOS (aarch64) are tested. Windows (x86_64) is supported
 and a precompiled shim is available, but it is less tested than the other two.
+The macOS shim is a universal library, so it also serves macOS on x86_64,
+which is the least tested of all.
 
 ## Quick start
 
@@ -148,8 +150,10 @@ The fields are:
 - `crt` (Windows only): the version of Microsoft's C/C++ runtime.
 - `source`: the revision of this repository.
 
-The same line is available from Rust as `pylon_shimload::shim_info()`, and
-`cargo run --example show-version` prints it.
+A universal macOS shim has one such line for each architecture. The line for
+the architecture in use is available from Rust as
+`pylon_shimload::shim_info()`, and `cargo run --example show-version` prints
+it.
 
 On Linux the shim also carries the SONAME `libpylon-cabi.so.<ABI version>`
 (shown by `readelf -d`), and on macOS the matching install name.
@@ -167,8 +171,9 @@ for three targets:
 - Linux (x86_64): see `libpylon-cabi/Dockerfile`.
 - Windows (x86_64): see `libpylon-cabi/Dockerfile.windows`. This cross-compiles
   the shim on Linux with clang, so no Windows is needed to build it.
-- macOS (aarch64): see `libpylon-cabi/Dockerfile.macos`. This also
-  cross-compiles on Linux with clang, so no Mac is needed to build it.
+- macOS (aarch64 and x86_64, in one universal library): see
+  `libpylon-cabi/Dockerfile.macos`. This also cross-compiles on Linux with
+  clang, so no Mac is needed to build it.
 
 The Windows build uses [cargo-xwin](https://github.com/rust-cross/cargo-xwin)
 to download Microsoft's C/C++ runtime and Windows SDK headers and libraries.
