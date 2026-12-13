@@ -1,0 +1,90 @@
+# syntax=docker/dockerfile:1.7
+#
+# Reproducible build of libpylon-cabi.dylib for macos-aarch64, cross-compiled
+# on Linux. No Mac is involved.
+#
+# Inputs:
+#   - clang and lld from the pinned Debian image.
+#   - pylon.framework, unpacked from Basler's pinned macOS installer.
+#   - A macOS SDK (Apple's system headers and library stubs).
+#
+# The macOS SDK is Apple's and is covered by the Xcode and Apple SDKs
+# Agreement (https://www.apple.com/legal/sla/docs/xcode.pdf). By running this
+# build you take responsibility for complying with it. Note that it restricts
+# the use of the SDK to Apple-branded computers.
+#
+# Build (run from the repo root):
+#   docker buildx build \
+#       --build-arg SOURCE_ID="$(git describe --always --dirty --abbrev=12 --exclude '*')" \
+#       --file libpylon-cabi/Dockerfile.macos \
+#       --output type=local,dest=libpylon-cabi/out-macos \
+#       .
+#
+# Result: libpylon-cabi/out-macos/libpylon-cabi.dylib and, beside it,
+# PYLON-SHIM-NOTICE.txt. Publish the two together.
+
+# This is trixie-20261123-slim
+FROM debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+           7zip \
+           ca-certificates \
+           clang-19 \
+           cpio \
+           curl \
+           lld-19 \
+           xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download + verify the macOS SDK.
+ARG MACOS_SDK_URL=https://github.com/joseluisq/macosx-sdks/releases/download/15.5/MacOSX15.5.sdk.tar.xz
+ARG MACOS_SDK_SHA256=c15cf0f3f17d714d1aa5a642da8e118db53d79429eb015771ba816aa7c6c1cbd
+RUN curl --show-error --fail --silent --location "${MACOS_SDK_URL}" -o /tmp/sdk.tar.xz \
+    && echo "${MACOS_SDK_SHA256}  /tmp/sdk.tar.xz" | sha256sum -c - \
+    && mkdir /opt/macos-sdk \
+    && tar -xJf /tmp/sdk.tar.xz -C /opt/macos-sdk --strip-components=1 \
+    && rm /tmp/sdk.tar.xz \
+    && test -f /opt/macos-sdk/usr/lib/libc++.tbd \
+    && test -f /opt/macos-sdk/usr/include/c++/v1/string
+
+# This is an internal URL and not generally accessible. It is the pylon Camera
+# Software Suite installer for macOS from Basler's website.
+ARG PYLON_DMG_URL=https://internal-static.strawlab.org/software/pylon/pylon_7_3_1_0011.dmg
+ARG PYLON_DMG_SHA256=4ac955c85132a755c17e448dd9b55ebd2cbe2a7c7a0c29cd7850ade31ea310a3
+
+# Download + verify the installer, then unpack pylon.framework from it. The
+# disk image holds an installer package (a xar archive), whose payload is a
+# gzip-compressed cpio archive of the framework.
+RUN mkdir /tmp/pylon && cd /tmp/pylon \
+    && curl --show-error --fail --silent "${PYLON_DMG_URL}" -o pylon.dmg \
+    && echo "${PYLON_DMG_SHA256}  pylon.dmg" | sha256sum -c - \
+    && 7z x -y -odmg pylon.dmg > /dev/null \
+    && PKG="$(find dmg -name 'pylon-*.pkg' | head -n 1)" \
+    && test -n "${PKG}" \
+    && 7z x -y -opkg "${PKG}" pylon-core-framework.pkg/Payload > /dev/null \
+    && mkdir /opt/pylon-macos && cd /opt/pylon-macos \
+    && gzip -dc /tmp/pylon/pkg/pylon-core-framework.pkg/Payload | cpio -idm --quiet \
+    && test -f /opt/pylon-macos/pylon.framework/Headers/PylonIncludes.h \
+    && test -e /opt/pylon-macos/pylon.framework/Libraries/libpylonbase.dylib \
+    && rm -rf /tmp/pylon
+
+# Stage shim sources.
+COPY libpylon-cabi/include/libpylon-cabi.h /work/include/libpylon-cabi.h
+COPY libpylon-cabi/src/libpylon-cabi.cc /work/src/libpylon-cabi.cc
+COPY libpylon-cabi/build-macos-cross.sh /work/build-macos-cross.sh
+
+# The source revision recorded in the shim. There is no repository inside the
+# build, so it is passed in.
+ARG SOURCE_ID=unknown
+
+WORKDIR /work
+RUN CLANGXX=clang++-19 SOURCE_ID="${SOURCE_ID}" \
+    ./build-macos-cross.sh /opt/pylon-macos/pylon.framework /opt/macos-sdk /work/libpylon-cabi.dylib \
+    && test -f libpylon-cabi.dylib
+
+FROM scratch AS export
+COPY --from=builder /work/libpylon-cabi.dylib /
+COPY libpylon-cabi/PYLON-SHIM-NOTICE.txt /

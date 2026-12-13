@@ -7,3 +7,4 @@ scratch/
 *.md
 libpylon-cabi/out/
 libpylon-cabi/out-windows/
+libpylon-cabi/out-macos/
