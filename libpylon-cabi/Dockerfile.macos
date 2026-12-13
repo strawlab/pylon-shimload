@@ -40,6 +40,18 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Download + verify the macOS SDK.
+#
+# This file is not from Apple: it is a repackaged SDK, chosen so that the build
+# needs only publicly downloadable files. On 2026-12-13 its contents were
+# compared with the MacOSX15.5.sdk in Apple's "Command Line Tools for Xcode
+# 16.4" (unpacked with `pkgutil --expand-full`, compared with `diff -rq`).
+# Everything under usr/include and usr/lib, which is all that this build reads,
+# was identical. The differences were four files under System/, one private
+# framework that only Apple's copy has, and 100 man pages that only this copy
+# has.
+#
+# Other versions from this source have not been checked in this way. Repeat
+# the comparison before changing the version.
 ARG MACOS_SDK_URL=https://github.com/joseluisq/macosx-sdks/releases/download/15.5/MacOSX15.5.sdk.tar.xz
 ARG MACOS_SDK_SHA256=c15cf0f3f17d714d1aa5a642da8e118db53d79429eb015771ba816aa7c6c1cbd
 RUN curl --show-error --fail --silent --location "${MACOS_SDK_URL}" -o /tmp/sdk.tar.xz \
