@@ -322,6 +322,38 @@ pub fn version() -> Result<PylonVersion, PylonError> {
     runtime::version()
 }
 
+/// Information about the loaded C ABI shim library.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ShimInfo {
+    /// The path or library name the shim was loaded with. This is the value of
+    /// the `PYLON_CABI` environment variable if it is set, and the platform's
+    /// default library name otherwise.
+    pub path: std::ffi::OsString,
+    /// The ABI version reported by the shim.
+    pub abi_version: u32,
+    /// The shim's description of its own build: the pylon SDK it was compiled
+    /// against, its target platform and its source revision. `None` for shims
+    /// built before this was added.
+    ///
+    /// The pylon version in this string is the one the shim was compiled
+    /// with. For the pylon runtime actually in use, see [`version`].
+    pub build_info: Option<String>,
+}
+
+/// Returns information about the loaded C ABI shim library.
+///
+/// Loads the shim if it has not been loaded yet, but does not initialize the
+/// Pylon runtime.
+pub fn shim_info() -> PylonResult<ShimInfo> {
+    let shim = shim_loader::shim_or_err()?;
+    Ok(ShimInfo {
+        path: shim.path.clone(),
+        abi_version: shim.abi_version,
+        build_info: shim.build_info.clone(),
+    })
+}
+
 /// Enumerates all currently available camera devices.
 pub fn enumerate_devices() -> PylonResult<Vec<DeviceInfo>> {
     let runtime = runtime_impl::acquire_runtime()?;

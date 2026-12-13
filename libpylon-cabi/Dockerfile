@@ -6,6 +6,7 @@
 #
 # Build (run from the repo root):
 #   docker buildx build \
+#       --build-arg SOURCE_ID="$(git describe --always --dirty --abbrev=12 --exclude '*')" \
 #       --file libpylon-cabi/Dockerfile \
 #       --output type=local,dest=libpylon-cabi/out \
 #       .
@@ -14,7 +15,7 @@
 # PYLON-SHIM-NOTICE.txt. Publish the two together.
 #
 # Reproducibility: same Dockerfile + same PYLON_DEB_URL/SHA256 + same Debian
-# base tag => same .so.
+# base tag + same SOURCE_ID => same .so.
 
 # This is bookworm-20250908-slim
 FROM debian@sha256:df52e55e3361a81ac1bead266f3373ee55d29aa50cf0975d440c2be3483d8ed3 AS builder
@@ -49,8 +50,12 @@ COPY libpylon-cabi/include/libpylon-cabi.h /work/include/libpylon-cabi.h
 COPY libpylon-cabi/src/libpylon-cabi.cc /work/src/libpylon-cabi.cc
 COPY libpylon-cabi/Makefile /work/Makefile
 
+# The source revision recorded in the shim. There is no repository inside the
+# build, so it is passed in.
+ARG SOURCE_ID=unknown
+
 WORKDIR /work
-RUN make PYLON_ROOT=/opt/pylon \
+RUN make PYLON_ROOT=/opt/pylon SOURCE_ID="${SOURCE_ID}" \
     && test -f libpylon-cabi.so \
     && ldd libpylon-cabi.so
 

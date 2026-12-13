@@ -362,6 +362,15 @@ struct pylon_cabi_api {
 const pylon_cabi_api *pylon_cabi_get_api(void);
 const pylon_shim_api *pylon_shim_get_api(void);
 
+/* Describes this build of the shim: its ABI version, the pylon SDK it was
+ * compiled against, its target platform and the source revision, as one line
+ * starting with "libpylon-cabi build-info:". The string is static: do not free
+ * it. Running `strings` on the library also finds it.
+ *
+ * This symbol is not part of the API table, and shims built before it was
+ * added do not have it. Loaders must treat it as optional. */
+const char *pylon_cabi_build_info(void);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

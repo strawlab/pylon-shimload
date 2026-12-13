@@ -161,6 +161,10 @@ pub(crate) struct ShimApi {
 
 pub(crate) struct Shim {
     api: &'static ShimApi,
+    /// The path or library name the shim was loaded with.
+    pub(crate) path: std::ffi::OsString,
+    /// The shim's build-info string, if the shim has one.
+    pub(crate) build_info: Option<String>,
     _lib: libloading::Library, // kept alive for the lifetime of all fn pointers
 }
 
@@ -276,7 +280,30 @@ fn init_shim_result() -> Result<Shim, PylonError> {
         }));
     }
 
-    Ok(Shim { api, _lib: lib })
+    let build_info = read_build_info(&lib);
+
+    Ok(Shim {
+        api,
+        path,
+        build_info,
+        _lib: lib,
+    })
+}
+
+/// Reads the shim's build-info string.
+///
+/// The symbol is not part of the API table and older shims do not export it,
+/// so its absence is not an error.
+fn read_build_info(lib: &libloading::Library) -> Option<String> {
+    let get: libloading::Symbol<unsafe extern "C" fn() -> *const c_char> =
+        unsafe { lib.get("pylon_cabi_build_info") }.ok()?;
+    let ptr = unsafe { get() };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: the shim returns a pointer to a static NUL-terminated string.
+    let s = unsafe { std::ffi::CStr::from_ptr(ptr) };
+    Some(s.to_string_lossy().into_owned())
 }
 
 /// Returns a reference to the lazily-loaded shim.  Panics if the shim

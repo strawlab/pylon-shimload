@@ -124,6 +124,25 @@ You can override the Linux SDK location, for example:
 make -C libpylon-cabi PYLON_ROOT=/opt/pylon
 ```
 
+### Identifying a shim
+
+A shim describes its own build, so a file can still be identified after it has
+been renamed:
+
+```console
+$ strings libpylon-cabi.so | grep build-info
+libpylon-cabi build-info: abi=1 pylon-sdk=7.3.0.19429 target=linux-x86_64 source=5313eb399fa8
+```
+
+`pylon-sdk` is the version in the pylon headers the shim was compiled with,
+which can differ in its build number from the version of the pylon installer.
+`source` is the revision of this repository. The same line is available from
+Rust as `pylon_shimload::shim_info()`, and `cargo run --example show-version`
+prints it.
+
+On Linux the shim also carries the SONAME `libpylon-cabi.so.<ABI version>`
+(shown by `readelf -d`), and on macOS the matching install name.
+
 ### Reproducible build of the shim
 
 Reproducible Linux builds of the shim can be done with Docker. See

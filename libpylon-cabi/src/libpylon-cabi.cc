@@ -20,7 +20,49 @@
 #include <sstream>
 
 #include "pylon/PylonIncludes.h"
+#include "pylon/PylonVersionNumber.h"
 #include "libpylon-cabi.h"
+
+/* -------------------------------------------------------------------------
+ * Build information
+ * ---------------------------------------------------------------------- */
+
+#define PYLON_CABI_STR2(x) #x
+#define PYLON_CABI_STR(x) PYLON_CABI_STR2(x)
+
+/* The build system sets this to the source revision the shim is built from. */
+#ifndef PYLON_CABI_SOURCE_ID
+#define PYLON_CABI_SOURCE_ID "unknown"
+#endif
+
+#if defined(_WIN32)
+#define PYLON_CABI_OS "windows"
+#elif defined(__APPLE__)
+#define PYLON_CABI_OS "macos"
+#elif defined(__linux__)
+#define PYLON_CABI_OS "linux"
+#else
+#define PYLON_CABI_OS "unknown"
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64)
+#define PYLON_CABI_ARCH "x86_64"
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define PYLON_CABI_ARCH "aarch64"
+#else
+#define PYLON_CABI_ARCH "unknown"
+#endif
+
+/* The pylon version here is the one in the SDK headers this shim was compiled
+ * with. The pylon runtime that is loaded when the shim runs reports its own
+ * version through pylon_get_version(). */
+static const char k_pylon_cabi_build_info[] =
+    "libpylon-cabi build-info:"
+    " abi=" PYLON_CABI_STR(PYLON_CABI_VERSION)
+    " pylon-sdk=" PYLON_VERSIONSTRING_MAJOR "." PYLON_VERSIONSTRING_MINOR "."
+        PYLON_VERSIONSTRING_SUBMINOR "." PYLON_VERSIONSTRING_BUILD
+    " target=" PYLON_CABI_OS "-" PYLON_CABI_ARCH
+    " source=" PYLON_CABI_SOURCE_ID;
 
 /* -------------------------------------------------------------------------
  * Internal helpers
@@ -1010,6 +1052,11 @@ const pylon_cabi_api *pylon_cabi_get_api(void)
 const pylon_shim_api *pylon_shim_get_api(void)
 {
     return pylon_cabi_get_api();
+}
+
+const char *pylon_cabi_build_info(void)
+{
+    return k_pylon_cabi_build_info;
 }
 
 } /* extern "C" */
