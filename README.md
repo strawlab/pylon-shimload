@@ -81,10 +81,12 @@ curl --fail -L -o libpylon-cabi.so "${SHIM_URL}"
 export "PYLON_CABI=$(pwd)/libpylon-cabi.so"
 ```
 
-### macOS (aarch64)
+### macOS (aarch64 and x86_64)
+
+The macOS shim is a universal library that serves both architectures.
 
 ```bash
-SHIM_FILENAME="libpylon-cabi-v1-macos-aarch64-pylon_7.3.1.9.dylib"
+SHIM_FILENAME="libpylon-cabi-v1-macos-universal-pylon_7.3.1.9.dylib"
 SHIM_URL="https://strawlab.org/assets/libpylon-cabi/precompiled/${SHIM_FILENAME}"
 curl --fail -L -o libpylon-cabi.dylib "${SHIM_URL}"
 export "PYLON_CABI=$(pwd)/libpylon-cabi.dylib"
