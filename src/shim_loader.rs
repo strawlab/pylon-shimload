@@ -5,8 +5,8 @@
  * Symbol names mirror the C interface in include/pylon-cxx-shim.h.
  */
 
-use std::ffi::{c_char, c_int, c_void};
-use std::sync::OnceLock;
+use std::ffi::{OsString, c_char, c_int, c_void};
+use std::sync::{Mutex, OnceLock};
 
 use crate::{EXPECTED_CABI_VERSION, PylonError, ShimError};
 
@@ -162,7 +162,7 @@ pub(crate) struct ShimApi {
 pub(crate) struct Shim {
     api: &'static ShimApi,
     /// The path or library name the shim was loaded with.
-    pub(crate) path: std::ffi::OsString,
+    pub(crate) path: OsString,
     /// The shim's build-info string, if the shim has one.
     pub(crate) build_info: Option<String>,
     _lib: libloading::Library, // kept alive for the lifetime of all fn pointers
@@ -182,10 +182,55 @@ unsafe impl Sync for Shim {}
 
 static SHIM: OnceLock<Shim> = OnceLock::new();
 
-/// Loads the shim library and resolves all symbols, panicking on error.
-fn init_shim() -> Shim {
-    init_shim_result()
-        .unwrap_or_else(|e| panic!("{} failed to load shim: {}", env!["CARGO_PKG_NAME"], e))
+/// The default path given by the program, if any.
+///
+/// The lock is held while the shim is loaded, so a path is given either before
+/// the load, which then uses it, or after it, which is an error. It cannot
+/// arrive in between and be ignored.
+static DEFAULT_PATH: Mutex<Option<OsString>> = Mutex::new(None);
+
+/// Implements [`crate::set_default_shim_path`].
+pub(crate) fn set_default_path(path: OsString) -> Result<(), PylonError> {
+    let mut default_path = DEFAULT_PATH.lock().unwrap();
+    check_default_path(&path, default_path.as_ref(), SHIM.get().is_some())?;
+    *default_path = Some(path);
+    Ok(())
+}
+
+/// Checks whether `path` may become the default path.
+fn check_default_path(
+    path: &OsString,
+    given: Option<&OsString>,
+    loaded: bool,
+) -> Result<(), PylonError> {
+    let reason = match given {
+        Some(given) if given == path => return Ok(()),
+        Some(given) => format!("it was already set to {given:?}"),
+        None if loaded => "the shim is already loaded".to_string(),
+        None => return Ok(()),
+    };
+    Err(PylonError::new(format!(
+        "cannot set the default shim path to {path:?}: {reason}"
+    )))
+}
+
+/// Implements [`crate::shim_path`].
+pub(crate) fn shim_path() -> OsString {
+    // Take the lock first, so that a load in progress is finished.
+    let default_path = DEFAULT_PATH.lock().unwrap();
+    match SHIM.get() {
+        Some(shim) => shim.path.clone(),
+        None => choose_path(std::env::var_os("PYLON_CABI"), default_path.clone()),
+    }
+}
+
+/// The rule for which shim library is loaded.
+fn choose_path(env_path: Option<OsString>, default_path: Option<OsString>) -> OsString {
+    // The last resort has the platform's prefix and suffix, e.g.
+    // `libpylon-cabi.so` on Linux and `pylon-cabi.dll` on Windows.
+    env_path
+        .or(default_path)
+        .unwrap_or_else(|| libloading::library_filename("pylon-cabi"))
 }
 
 /// Describe a failure to open the shim library at `path`.
@@ -224,16 +269,8 @@ fn open_error(path: &std::ffi::OsStr, err: libloading::Error) -> PylonError {
 }
 
 /// Loads the shim library and resolves all symbols, returning an error if any step fails.
-fn init_shim_result() -> Result<Shim, PylonError> {
-    let path = match std::env::var_os("PYLON_CABI") {
-        Some(val) => val,
-        None => {
-            // Use platform-specific default prefix and suffix (e.g.
-            // `libpylon-cabi.so` on linux, `libpylon-cabi.dylib`, and
-            // 'pylon-cabi.dll` on windows ).
-            libloading::library_filename("pylon-cabi")
-        }
-    };
+fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
+    let path = choose_path(std::env::var_os("PYLON_CABI"), default_path);
     let path_ref = path.as_os_str();
 
     // SAFETY: we are loading a shared library that the maintainer has
@@ -309,21 +346,23 @@ fn read_build_info(lib: &libloading::Library) -> Option<String> {
 /// Returns a reference to the lazily-loaded shim.  Panics if the shim
 /// cannot be found or if any required symbol is missing.
 pub(crate) fn shim() -> &'static Shim {
-    SHIM.get_or_init(init_shim)
+    shim_or_err()
+        .unwrap_or_else(|e| panic!("{} failed to load shim: {}", env!["CARGO_PKG_NAME"], e))
 }
 
 /// Returns a reference to the lazily-loaded shim.  Returns error if the shim
 /// cannot be found or if any required symbol is missing.
 pub(crate) fn shim_or_err() -> Result<&'static Shim, PylonError> {
-    match SHIM.get() {
-        Some(s) => Ok(s),
-        None => {
-            let shim = init_shim_result()?;
-            SHIM.set(shim)
-                .map_err(|_| PylonError::new("Failed to set shim".to_string()))?;
-            Ok(SHIM.get().unwrap())
-        }
+    if let Some(shim) = SHIM.get() {
+        return Ok(shim);
     }
+    let default_path = DEFAULT_PATH.lock().unwrap();
+    // Another thread may have loaded it while this one waited.
+    if let Some(shim) = SHIM.get() {
+        return Ok(shim);
+    }
+    let shim = load_shim(default_path.clone())?;
+    Ok(SHIM.get_or_init(|| shim))
 }
 
 /// Converts a shim error return value into a PylonResult.
@@ -358,7 +397,7 @@ mod tests {
     /// platform, whichever error `libloading` uses there.
     #[test]
     fn open_failure_names_the_path() {
-        let path = std::ffi::OsString::from("no-such-directory/no-such-pylon-cabi-shim");
+        let path = OsString::from("no-such-directory/no-such-pylon-cabi-shim");
         let err = unsafe { libloading::Library::new(&path) }
             .map(|_| ())
             .expect_err("a nonexistent library must not load");
@@ -366,5 +405,30 @@ mod tests {
             PylonError::DlOpenFailed { path: reported, .. } => assert_eq!(reported, path),
             other => panic!("expected DlOpenFailed, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn environment_variable_wins_over_default_path() {
+        let env = || Some(OsString::from("from-env"));
+        let default = || Some(OsString::from("from-program"));
+        assert_eq!(choose_path(env(), default()), "from-env");
+        assert_eq!(choose_path(env(), None), "from-env");
+        assert_eq!(choose_path(None, default()), "from-program");
+        assert_eq!(
+            choose_path(None, None),
+            libloading::library_filename("pylon-cabi")
+        );
+    }
+
+    #[test]
+    fn default_path_is_refused_when_too_late_or_different() {
+        let (a, b) = (OsString::from("a"), OsString::from("b"));
+        check_default_path(&a, None, false).unwrap();
+        check_default_path(&a, Some(&a), false).unwrap();
+        check_default_path(&a, Some(&a), true).unwrap();
+        let err = check_default_path(&a, None, true).unwrap_err();
+        assert!(err.to_string().contains("already loaded"), "{err}");
+        let err = check_default_path(&b, Some(&a), false).unwrap_err();
+        assert!(err.to_string().contains("already set"), "{err}");
     }
 }

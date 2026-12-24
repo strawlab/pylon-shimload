@@ -3,9 +3,12 @@
 //! This crate loads a C ABI shim library at runtime. The shim library links
 //! against the Pylon C++ SDK. This allows the crate to be used without linking
 //! to the Pylon library at compile time, and also allows it to be used with
-//! different versions of the Pylon library without recompilation. Set the
-//! `PYLON_CABI` environment variable to point at the shim if it is not
-//! installed in a standard library location.
+//! different versions of the Pylon library without recompilation.
+//!
+//! The shim that is loaded is the one named by the `PYLON_CABI` environment
+//! variable, or else the one the program gave to [`set_default_shim_path`], or
+//! else the platform's default library name, looked up in the standard library
+//! locations.
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -329,8 +332,9 @@ pub fn version() -> Result<PylonVersion, PylonError> {
 #[non_exhaustive]
 pub struct ShimInfo {
     /// The path or library name the shim was loaded with. This is the value of
-    /// the `PYLON_CABI` environment variable if it is set, and the platform's
-    /// default library name otherwise.
+    /// the `PYLON_CABI` environment variable if it was set, or else the path
+    /// given to [`set_default_shim_path`], or else the platform's default
+    /// library name.
     pub path: std::ffi::OsString,
     /// The ABI version reported by the shim.
     pub abi_version: u32,
@@ -341,6 +345,55 @@ pub struct ShimInfo {
     /// The pylon version in this string is the one the shim was compiled
     /// with. For the pylon runtime actually in use, see [`version`].
     pub build_info: Option<String>,
+}
+
+/// Sets the shim library to load if the `PYLON_CABI` environment variable is
+/// not set.
+///
+/// This is for programs that come with their own copy of the shim. The shim is
+/// the one named by `PYLON_CABI`, or else the one at `path`, or else the
+/// platform's default library name. If `PYLON_CABI` or `path` names a library
+/// that cannot be loaded, that is an error, and the next one is not tried.
+///
+/// Give an absolute path. As with `PYLON_CABI`, a bare file name is looked up
+/// in the system's library locations and not in the current directory.
+///
+/// The shim is loaded when it is first needed, so call this before anything
+/// else in this crate except [`shim_path`]. It does not load the shim or check
+/// that `path` exists.
+///
+/// # Errors
+///
+/// Returns an error, and changes nothing, if
+///
+/// - the shim is already loaded, whichever path it was loaded from; or
+/// - a different path was already given.
+///
+/// Giving the same path again is not an error, even after the shim is loaded.
+///
+/// # Example
+///
+/// ```no_run
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let exe = std::env::current_exe()?;
+/// pylon_shimload::set_default_shim_path(exe.with_file_name("libpylon-cabi.so"))?;
+/// println!("{:?}", pylon_shimload::version()?);
+/// # Ok(())
+/// # }
+/// ```
+pub fn set_default_shim_path(path: impl Into<std::ffi::OsString>) -> PylonResult<()> {
+    shim_loader::set_default_path(path.into())
+}
+
+/// Returns the path or library name of the shim, without loading it.
+///
+/// If the shim is loaded, this is what it was loaded with, as in
+/// [`ShimInfo::path`]. Otherwise it is what would be loaded now, by the rule
+/// described at [`set_default_shim_path`]. The library may not exist, and a
+/// bare library name is returned as such and not as the file the system would
+/// find for it.
+pub fn shim_path() -> std::ffi::OsString {
+    shim_loader::shim_path()
 }
 
 /// Returns information about the loaded C ABI shim library.

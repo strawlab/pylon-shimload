@@ -197,13 +197,35 @@ itself: Basler's license does not permit that.
 
 ## Running
 
-The location of the C ABI shim library can be specified to this crate using the
-`PYLON_CABI` environment variable. If this variable is not set, the crate will
-look for the shim library in the standard system library locations.
-
 ```bash
 cargo run --example grab
 ```
+
+### How the shim is found
+
+The crate loads the first of these that is given:
+
+1. the library named by the `PYLON_CABI` environment variable;
+2. the path the program gave to `pylon_shimload::set_default_shim_path()`;
+3. the platform's default library name (`libpylon-cabi.so` on Linux,
+   `libpylon-cabi.dylib` on macOS, `pylon-cabi.dll` on Windows), looked up in
+   the standard system library locations.
+
+If the library that is chosen cannot be loaded, that is an error, and the crate
+does not go on to the next one.
+
+A program that ships its own copy of the shim gives its path once at startup,
+before it uses anything else in this crate. Users can still choose another shim
+with `PYLON_CABI`:
+
+```rust
+let exe = std::env::current_exe()?;
+pylon_shimload::set_default_shim_path(exe.with_file_name("libpylon-cabi.so"))?;
+```
+
+The shim is loaded once, when it is first needed. Giving a path after that is
+an error. `pylon_shimload::shim_path()` returns the library that will be loaded,
+or was loaded, without loading it.
 
 ### On macOS
 
