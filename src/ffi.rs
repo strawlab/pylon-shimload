@@ -23,9 +23,11 @@
 //! - A `void **` output gives a new object that the caller must destroy. A
 //!   `const void **` output gives an object that belongs to the one asked.
 //!
-//! One thing is not enforced yet: a parameter refers to a node in its node map,
-//! but does not borrow from it, so it can be used after the camera is gone.
-//! Fixing this changes the public API, see `docs/breaking-changes.md`.
+//! One thing is not enforced here: a parameter refers to a node in its node
+//! map, but does not borrow from it. The rest of the crate must tie every
+//! parameter to the owner of its node map with [`crate::stale`], which makes
+//! the parameter unusable when the node map is gone. Giving the parameter a
+//! lifetime changes the public API, see `docs/breaking-changes.md`.
 
 use std::ffi::{CStr, c_char, c_int};
 use std::marker::{PhantomData, PhantomPinned};

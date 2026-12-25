@@ -44,8 +44,8 @@ This release stays on shim ABI 1.
 ### Parameter nodes borrow from their node map
 
 `IntegerNode`, `FloatNode`, `BooleanNode`, `EnumNode` and `CommandNode` refer to
-a node in the node map they came from, but do not borrow from it. A node can
-therefore be used after its camera was dropped, which crashes in safe code:
+a node in the node map they came from, but do not borrow from it. The compiler
+therefore accepts a node that is used after its camera was dropped:
 
 ```rust
 let node = {
@@ -53,25 +53,33 @@ let node = {
     cam.open()?;
     cam.node_map()?.integer_node("Width")?
 };
-node.value()?; // segmentation fault
+node.value()?; // Err(PylonError::StaleNode)
 ```
 
 The same holds for the nodes of `GrabResult::chunk_data_node_map()` once the
-grab result is dropped or reused. Give the node types the lifetime of the node
-map (`IntegerNode<'parent>`), so that the compiler refuses this.
+grab result is dropped or reused.
 
-`pylon-cxx`, from which this crate is derived, has the same gap, so it was
-there from 0.1.0 on.
+Up to 0.1.2 such a use read freed memory and crashed. `pylon-cxx`, from which
+this crate is derived, has the same gap, so it was there from 0.1.0 on. Since
+0.1.3 the use is detected at run time and returns `PylonError::StaleNode`
+(`src/stale.rs`): the camera and the grab result count how often their node
+maps were destroyed, and a node refuses to work if the count has changed since
+it was made. This costs a lock for every access to a node.
+
+In 0.2, give the node types the lifetime of the node map
+(`IntegerNode<'parent>`), so that the compiler refuses this. Then remove
+`src/stale.rs` and `PylonError::StaleNode`.
 
 What was seen with pylon 7.3.0, an emulated camera and valgrind (2026-12-25):
 
-- Using a node after its camera was dropped reads freed memory. Dropping such
-  a node without using it does not.
+- Before the check, using a node after its camera was dropped read freed
+  memory. Dropping such a node without using it did not, so a stale node can
+  be destroyed in the normal way.
 - Using a node after `InstantCamera::close()` returns an error ("Node is not
   readable"), and the node works again after `open()`. The next item says why
   this is not enough to rely on.
-- The emulated camera has no chunk data, so the case of the grab result was not
-  run.
+- The emulated camera has no chunk data. The check for the nodes of a grab
+  result was tested with a node that does not exist in the chunk data.
 
 How to do it:
 
@@ -113,6 +121,11 @@ under valgrind. (ASan cannot be used, because pylon loads its USB library with
 `RTLD_DEEPBIND`.) If anything is freed, `open()` and `close()` have to take
 `&mut self`, so that no node map and no node exists across them. If nothing is
 freed, keep `&self` and write here what was tested.
+
+If something is freed, a 0.1 release can be protected first, with the check
+that is there for stale nodes: end the epoch of the camera in `close()`, and
+let the methods of `NodeMap` check it, too. A node that is kept across
+`close()` and `open()` then returns an error where it works now.
 
 ### Say which types can be shared between threads
 
@@ -376,9 +389,6 @@ These can go into a 0.1 release.
 - CI only checks the formatting and that the tests compile. The unit tests and
   `tests/default_shim_path.rs` need no shim, so CI can run them. Add clippy and
   `cargo semver-checks`, too.
-- The types of the parameter nodes do not say in their documentation that a
-  node must not be used after its camera. Until 0.2 this is only written here
-  and in a comment in `src/ffi.rs`.
 - A shim for tests: an API table that is written in Rust, keeps a list of the
   objects that exist, and fails a test when one is used after it was
   destroyed, destroyed twice, or never destroyed. The crate can then be tested
