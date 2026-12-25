@@ -392,9 +392,6 @@ These can go into a 0.1 release.
 
 - `src/runtime.rs` is an old copy of `src/runtime_impl.rs`. It is not compiled,
   but it is in the published package. Delete it.
-- In `InstantCamera`, the field `handle` is declared before `fd`, so with the
-  `stream` feature the camera closes its file descriptor before tokio stops
-  watching it. Declare `fd` first.
 - `version()` initializes pylon and terminates it again if nothing else holds
   the runtime. `GetPylonVersion()` needs neither.
 - CI only checks the formatting and that the tests compile. The unit tests and

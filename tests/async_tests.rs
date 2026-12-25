@@ -57,3 +57,20 @@ async fn start_stop_loop_works() -> PylonResult<()> {
     }
     Ok(())
 }
+
+/// The grab ends by itself, without `stop_grabbing()`.
+#[tokio::test]
+async fn restart_after_counted_grab() -> PylonResult<()> {
+    let mut cam = create_first_device()?;
+    cam.open()?;
+    for _ in 0..3 {
+        let mut images = 0;
+        cam.start_grabbing(&GrabOptions::default().count(5))?;
+        while let Some(res) = cam.next().await {
+            images += 1;
+            assert!(res.grab_succeeded()?);
+        }
+        assert_eq!(images, 5);
+    }
+    Ok(())
+}

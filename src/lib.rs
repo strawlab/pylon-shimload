@@ -414,9 +414,11 @@ pub fn create_device(device_info: &DeviceInfo) -> PylonResult<InstantCamera> {
 pub struct InstantCamera {
     /// Ends when the camera is dropped, for the nodes of its node maps.
     epoch: Epoch,
-    handle: Handle<ffi::Camera>,
+    /// Before `handle`, so that tokio stops watching the file descriptor before
+    /// the camera closes it.
     #[cfg(all(not(target_os = "windows"), feature = "stream"))]
     pub(crate) fd: RefCell<Option<tokio::io::unix::AsyncFd<std::os::unix::io::RawFd>>>,
+    handle: Handle<ffi::Camera>,
     #[cfg(all(target_os = "windows", feature = "stream"))]
     pub(crate) wait_thread: RefCell<Option<JoinHandle<()>>>,
     /// Kept last so that runtime lease outlives native pointer drops.
@@ -468,6 +470,9 @@ impl InstantCamera {
             #[cfg(all(not(target_os = "windows"), feature = "stream"))]
             {
                 if tokio::runtime::Handle::try_current().is_ok() {
+                    // The last grab may have ended by itself. The file descriptor is
+                    // the same one and cannot be watched twice.
+                    self.fd.replace(None);
                     self.fd.replace(Some(tokio::io::unix::AsyncFd::new(
                         self.get_grab_result_fd()?,
                     )?));
