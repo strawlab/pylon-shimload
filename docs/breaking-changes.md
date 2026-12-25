@@ -194,16 +194,6 @@ Add a type for the stream, which borrows the camera and owns the registration,
 for example from `InstantCamera::stream()`. The camera then has no fields for
 it. Either repair the Windows version or remove it until it is needed.
 
-### Remove `runtime::shutdown()`
-
-It can never terminate pylon. While a camera, a device info or a guard
-exists, it returns an error. When none exists, the last one that was dropped
-has already terminated pylon, and `shutdown()` returns `Ok(())` without doing
-anything. Dropping the last handle or guard is the deterministic teardown.
-
-`RuntimeState::initialized` is always equal to `leases > 0`, and
-`RuntimeLease::active` is always true. Remove both with it.
-
 ### Errors
 
 - `ShimCallFailed::callsite` always names a line in this crate's own
@@ -390,10 +380,6 @@ anyway.
 
 These can go into a 0.1 release.
 
-- `src/runtime.rs` is an old copy of `src/runtime_impl.rs`. It is not compiled,
-  but it is in the published package. Delete it.
-- `version()` initializes pylon and terminates it again if nothing else holds
-  the runtime. `GetPylonVersion()` needs neither.
 - CI only checks the formatting and that the tests compile. The unit tests and
   `tests/default_shim_path.rs` need no shim, so CI can run them. Add clippy and
   `cargo semver-checks`, too.

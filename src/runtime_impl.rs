@@ -1,91 +1,63 @@
-use std::sync::{Mutex, OnceLock};
+//! Starts pylon when it is first needed, and stops it when nothing uses it.
 
-use crate::{PylonError, PylonResult, shim_loader};
+use std::sync::{Mutex, MutexGuard};
 
-#[derive(Debug)]
-struct RuntimeState {
-    leases: usize,
-    initialized: bool,
+use crate::{PylonResult, shim_loader};
+
+/// How many leases exist. pylon is initialized while this is not zero.
+static LEASES: Mutex<usize> = Mutex::new(0);
+
+fn lock_leases() -> MutexGuard<'static, usize> {
+    LEASES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-impl RuntimeState {
-    fn new() -> Self {
-        Self {
-            leases: 0,
-            initialized: false,
+/// Keeps pylon initialized. Everything that holds an object of pylon holds one
+/// of these, and drops it after that object.
+pub(crate) struct RuntimeLease(());
+
+impl RuntimeLease {
+    pub(crate) fn acquire() -> PylonResult<Self> {
+        let mut leases = lock_leases();
+        if *leases == 0 {
+            let shim = shim_loader::shim_or_err()?;
+            // SAFETY: this function has no preconditions.
+            unsafe { (shim.pylon_initialize)() };
+        }
+        *leases += 1;
+        Ok(RuntimeLease(()))
+    }
+}
+
+impl Clone for RuntimeLease {
+    fn clone(&self) -> Self {
+        *lock_leases() += 1;
+        RuntimeLease(())
+    }
+}
+
+impl Drop for RuntimeLease {
+    fn drop(&mut self) {
+        let mut leases = lock_leases();
+        *leases -= 1;
+        if *leases == 0 {
+            // SAFETY: this was the last lease, so no object of pylon exists.
+            unsafe { (shim_loader::shim().pylon_terminate)(1) };
         }
     }
 }
 
-static RUNTIME_STATE: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
-
-fn state() -> &'static Mutex<RuntimeState> {
-    RUNTIME_STATE.get_or_init(|| Mutex::new(RuntimeState::new()))
-}
-
-fn lock_state() -> std::sync::MutexGuard<'static, RuntimeState> {
-    match state().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-pub(crate) fn acquire_runtime() -> PylonResult<RuntimeLease> {
-    let mut st = lock_state();
-    if !st.initialized {
-        let shim = shim_loader::shim_or_err()?;
-        unsafe { (shim.pylon_initialize)() };
-        st.initialized = true;
-    }
-    st.leases += 1;
-    Ok(RuntimeLease { active: true })
-}
-
-fn release_runtime_internal() {
-    let mut st = lock_state();
-    if st.leases == 0 {
-        return;
-    }
-
-    st.leases -= 1;
-    if st.leases == 0 && st.initialized {
-        unsafe { (shim_loader::shim().pylon_terminate)(1) };
-        st.initialized = false;
-    }
-}
-
+/// Returns the version of pylon, which need not be initialized for this.
 pub(crate) fn runtime_version() -> PylonResult<crate::PylonVersion> {
-    let _lease = acquire_runtime()?;
-
-    let mut major = 0u32;
-    let mut minor = 0u32;
-    let mut subminor = 0u32;
-    let mut build = 0u32;
-
-    unsafe {
-        (shim_loader::shim().pylon_get_version)(&mut major, &mut minor, &mut subminor, &mut build)
-    };
-
+    let shim = shim_loader::shim_or_err()?;
+    let (mut major, mut minor, mut subminor, mut build) = (0, 0, 0, 0);
+    // SAFETY: all four can be written to.
+    unsafe { (shim.pylon_get_version)(&mut major, &mut minor, &mut subminor, &mut build) };
     Ok(crate::PylonVersion {
         major,
         minor,
         subminor,
         build,
     })
-}
-
-pub fn shutdown() -> PylonResult<()> {
-    let mut st = lock_state();
-    if st.leases != 0 {
-        return Err(PylonError::Msg(
-            "Cannot shutdown runtime while handles are alive".to_string(),
-        ));
-    }
-    if st.initialized {
-        unsafe { (shim_loader::shim().pylon_terminate)(1) };
-        st.initialized = false;
-    }
-    Ok(())
 }
 
 /// Keeps the Pylon runtime alive for explicit lifecycle management.
@@ -97,34 +69,9 @@ pub struct RuntimeGuard {
 }
 
 impl RuntimeGuard {
-    pub fn new() -> PylonResult<Self> {
+    pub(crate) fn new() -> PylonResult<Self> {
         Ok(Self {
-            _lease: acquire_runtime()?,
+            _lease: RuntimeLease::acquire()?,
         })
-    }
-}
-
-pub(crate) struct RuntimeLease {
-    active: bool,
-}
-
-impl Clone for RuntimeLease {
-    fn clone(&self) -> Self {
-        if self.active {
-            let mut st = lock_state();
-            st.leases += 1;
-        }
-        Self {
-            active: self.active,
-        }
-    }
-}
-
-impl Drop for RuntimeLease {
-    fn drop(&mut self) {
-        if self.active {
-            self.active = false;
-            release_runtime_internal();
-        }
     }
 }

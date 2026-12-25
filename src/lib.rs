@@ -16,6 +16,7 @@
 use std::ffi::c_int;
 
 use ffi::{Handle, Object, op};
+use runtime_impl::RuntimeLease;
 use stale::{Epoch, Tied};
 
 #[allow(unsafe_code)]
@@ -220,7 +221,8 @@ pub enum GrabStrategy {
 ///
 /// Use this module when you need explicit control: early initialization,
 /// keeping the runtime alive between handle lifetimes, or deterministic
-/// teardown.
+/// teardown. The runtime is terminated at the moment when the last handle or
+/// [`runtime::RuntimeGuard`] is dropped.
 pub mod runtime {
     use crate::{PylonResult, PylonVersion, runtime_impl};
 
@@ -249,7 +251,7 @@ pub mod runtime {
     ///   camera.
     /// * Keep the runtime alive across a window where no camera handles
     ///   exist.
-    /// * Drive deterministic teardown via [`shutdown`].
+    /// * Decide when the runtime is terminated.
     ///
     /// The guard releases its hold on the runtime when dropped; if it is the
     /// last holder, the runtime is terminated at that point.
@@ -259,22 +261,9 @@ pub mod runtime {
 
     /// Returns the version of the loaded Pylon runtime.
     ///
-    /// Initializes the runtime if it has not been initialized yet.
+    /// This loads the shim, but does not initialize the runtime.
     pub fn version() -> PylonResult<PylonVersion> {
         runtime_impl::runtime_version()
-    }
-
-    /// Explicitly terminates the Pylon runtime.
-    ///
-    /// Returns an error if any [`crate::InstantCamera`], [`crate::DeviceInfo`],
-    /// [`crate::GrabResult`] or [`RuntimeGuard`] is still alive.  Intended for
-    /// use alongside
-    /// [`init`] when deterministic teardown is required.
-    ///
-    /// Under normal usage the runtime terminates automatically when the last
-    /// handle is dropped, so calling this is not necessary.
-    pub fn shutdown() -> PylonResult<()> {
-        runtime_impl::shutdown()
     }
 }
 
@@ -419,7 +408,7 @@ pub fn shim_info() -> PylonResult<ShimInfo> {
 
 /// Enumerates all currently available camera devices.
 pub fn enumerate_devices() -> PylonResult<Vec<DeviceInfo>> {
-    let runtime = runtime_impl::acquire_runtime()?;
+    let runtime = RuntimeLease::acquire()?;
     Ok(ffi::enumerate_devices()?
         .into_iter()
         .map(|handle| DeviceInfo {
@@ -431,14 +420,14 @@ pub fn enumerate_devices() -> PylonResult<Vec<DeviceInfo>> {
 
 /// Creates the first available camera device.
 pub fn create_first_device() -> PylonResult<InstantCamera> {
-    let runtime = runtime_impl::acquire_runtime()?;
+    let runtime = RuntimeLease::acquire()?;
     let handle = ffi::create(op!(tl_factory_create_first_device))?;
     Ok(InstantCamera::new(runtime, handle))
 }
 
 /// Creates a camera handle from previously discovered device info.
 pub fn create_device(device_info: &DeviceInfo) -> PylonResult<InstantCamera> {
-    let runtime = runtime_impl::acquire_runtime()?;
+    let runtime = RuntimeLease::acquire()?;
     let handle = device_info
         .handle
         .get_object(op!(tl_factory_create_device))?;
@@ -477,7 +466,7 @@ pub fn create_device(device_info: &DeviceInfo) -> PylonResult<InstantCamera> {
 /// # }
 /// ```
 pub fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<InstantCamera> {
-    let runtime = runtime_impl::acquire_runtime()?;
+    let runtime = RuntimeLease::acquire()?;
     let handle = ffi::create_device_by_ip(ip)?;
     Ok(InstantCamera::new(runtime, handle))
 }
@@ -498,11 +487,11 @@ pub struct InstantCamera {
     #[cfg(all(target_os = "windows", feature = "stream"))]
     pub(crate) wait_thread: RefCell<Option<JoinHandle<()>>>,
     /// Kept last so that runtime lease outlives native pointer drops.
-    _runtime: runtime_impl::RuntimeLease,
+    _runtime: RuntimeLease,
 }
 
 impl InstantCamera {
-    fn new(runtime: runtime_impl::RuntimeLease, handle: Handle<ffi::Camera>) -> Self {
+    fn new(runtime: RuntimeLease, handle: Handle<ffi::Camera>) -> Self {
         InstantCamera {
             epoch: Epoch::new(),
             handle,
@@ -992,7 +981,7 @@ pub struct GrabResult {
     epoch: Epoch,
     handle: Handle<ffi::GrabResult>,
     /// Kept last so that runtime lease outlives native pointer drops.
-    _runtime: runtime_impl::RuntimeLease,
+    _runtime: RuntimeLease,
 }
 
 impl GrabResult {
@@ -1002,7 +991,7 @@ impl GrabResult {
     /// runtime alive, so it can be used after its camera was dropped.
     pub fn new() -> PylonResult<Self> {
         // This also loads the shim, and returns an error if that fails.
-        let runtime = runtime_impl::acquire_runtime()?;
+        let runtime = RuntimeLease::acquire()?;
         Ok(GrabResult {
             epoch: Epoch::new(),
             handle: ffi::create(op!(new_grab_result_ptr))?,
@@ -1109,7 +1098,7 @@ impl Drop for GrabResult {
 /// Immutable information about a discovered device.
 pub struct DeviceInfo {
     handle: Handle<ffi::DeviceInfo>,
-    runtime: runtime_impl::RuntimeLease,
+    runtime: RuntimeLease,
 }
 
 impl Clone for DeviceInfo {
