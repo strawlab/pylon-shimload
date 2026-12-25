@@ -73,33 +73,6 @@ must be enough for that. And the `RefCell` fields of the `stream` feature are
 in the way, which the next item removes. Adding `Sync` is not a breaking
 change by itself.
 
-### A stream type of its own
-
-With the `stream` feature, `InstantCamera` itself implements `Stream`, and
-keeps the state for this in `RefCell` fields.
-
-- The items are `GrabResult`. An error from `retrieve_result()` ends the
-  stream in the same way as its normal end. The items should be
-  `PylonResult<GrabResult>`.
-- `poll_next()` panics in three cases: if `start_grabbing()` was called
-  outside a tokio runtime, if the file descriptor reports an error, and if a
-  grab result cannot be allocated.
-- `start_grabbing()` registers the file descriptor only if a tokio runtime is
-  current at that moment, so the same call does different things depending on
-  where it is made.
-- `AsyncFd::new()` is deprecated in current tokio (1.54 has this, 1.52 does
-  not) as unsound, because the file descriptor can be closed while it is
-  registered. Use `AsyncFd::register()`,
-  and make sure the registration ends before the camera is destroyed.
-- On Windows (from reading the code, it was not run): the thread that waits
-  keeps the waker of the first poll only. A new `WaitObject` is allocated on
-  every poll. The thread is never joined, spins while a result waits in the
-  queue, and blocks for ever once grabbing has stopped.
-
-Add a type for the stream, which borrows the camera and owns the registration,
-for example from `InstantCamera::stream()`. The camera then has no fields for
-it. Either repair the Windows version or remove it until it is needed.
-
 ## Not breaking, but related
 
 These can go into any release.

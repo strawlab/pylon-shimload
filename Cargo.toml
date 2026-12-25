@@ -28,7 +28,7 @@ all-features = true
 
 [dev-dependencies]
 anyhow = "1"
-tokio = { version = "1.55", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "time"] }
 
 [features]
 stream = ["dep:tokio", "dep:tokio-stream"]

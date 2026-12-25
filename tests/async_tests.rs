@@ -1,80 +1,122 @@
 #![cfg(feature = "stream")]
+use std::time::Duration;
+
 use pylon_shimload::{
-    GrabOptions, PylonError, PylonResult, create_device, create_first_device, enumerate_devices,
+    GrabOptions, InstantCamera, PylonResult, create_device, create_first_device, enumerate_devices,
 };
 use tokio_stream::{StreamExt, StreamMap};
+
+fn open_camera() -> PylonResult<InstantCamera> {
+    let camera = create_first_device()?;
+    camera.open()?;
+    Ok(camera)
+}
+
+/// Makes the camera wait for a trigger that never comes.
+fn never_trigger(camera: &InstantCamera) -> PylonResult<()> {
+    let nodes = camera.node_map()?;
+    nodes.enum_node("TriggerMode")?.set_value("On")?;
+    nodes.enum_node("TriggerSource")?.set_value("Software")
+}
 
 #[tokio::test]
 #[ignore = "needs a shim and a camera"]
 async fn streaming_works() -> PylonResult<()> {
-    let mut images = 10;
-    let mut cam = create_first_device()?;
-    cam.open()?;
-    cam.start_grabbing(&GrabOptions::default().count(images))?;
-    while let Some(res) = cam.next().await {
-        images -= 1;
-        assert!(res.grab_succeeded()?);
+    let camera = open_camera()?;
+    // A new stream for each grab.
+    for _ in 0..5 {
+        camera.start_grabbing(&GrabOptions::default().count(10))?;
+        let mut stream = camera.stream()?;
+        let mut images = 0;
+        while let Some(result) = stream.next().await {
+            assert!(result?.grab_succeeded()?);
+            images += 1;
+        }
+        assert_eq!(images, 10);
+
+        // It has ended for good. The next grab needs a new one.
+        camera.start_grabbing(&GrabOptions::default())?;
+        assert!(stream.next().await.is_none());
+        let mut stream = camera.stream()?;
+        assert!(stream.next().await.unwrap()?.grab_succeeded()?);
+        camera.stop_grabbing()?;
+        assert!(stream.next().await.is_none());
     }
-    assert_eq!(images, 0);
     Ok(())
 }
 
 #[tokio::test]
 #[ignore = "needs a shim and a camera"]
 async fn streaming_all_cams_works() -> PylonResult<()> {
+    let mut cameras = Vec::new();
+    for info in enumerate_devices()? {
+        let camera = create_device(&info)?;
+        camera.open()?;
+        camera.start_grabbing(&GrabOptions::default())?;
+        cameras.push(camera);
+    }
     let mut streams = StreamMap::new();
-    enumerate_devices()?
-        .iter()
-        .enumerate()
-        .try_for_each(|(n, info)| {
-            let cam = create_device(info)?;
-            cam.open()?;
-            cam.start_grabbing(&GrabOptions::default())?;
-            streams.insert(format!("{}-{}", info.model_name()?, n), Box::pin(cam));
-            Ok::<_, PylonError>(())
-        })?;
+    for (n, camera) in cameras.iter().enumerate() {
+        streams.insert(n, camera.stream()?);
+    }
 
+    let mut images = vec![0; cameras.len()];
     for _ in 0..50 {
-        let (id, res) = streams.next().await.unwrap();
-        assert!(res.grab_succeeded()?);
-        println!("Cam: {:?}", id);
+        let (n, result) = streams.next().await.unwrap();
+        assert!(result?.grab_succeeded()?);
+        images[n] += 1;
     }
-
+    assert!(images.iter().all(|n| *n > 0), "{images:?}");
     Ok(())
 }
 
+/// Nothing wakes a stream that waits for an image, except the stop itself.
 #[tokio::test]
 #[ignore = "needs a shim and a camera"]
-async fn start_stop_loop_works() -> PylonResult<()> {
-    let mut cam = create_first_device()?;
-    cam.open()?;
-    for _ in 0..5 {
-        let mut images = 10;
-        cam.start_grabbing(&GrabOptions::default().count(images))?;
-        while let Some(res) = cam.next().await {
-            images -= 1;
-            assert!(res.grab_succeeded()?);
-        }
-        assert_eq!(images, 0);
-        cam.stop_grabbing()?;
-    }
-    Ok(())
+async fn stream_ends_when_grabbing_is_stopped() -> PylonResult<()> {
+    let camera = open_camera()?;
+    never_trigger(&camera)?;
+    camera.start_grabbing(&GrabOptions::default())?;
+    let mut stream = camera.stream()?;
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        camera.stop_grabbing()
+    };
+    let (item, stopped) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(stream.next(), stop)
+    })
+    .await
+    .expect("the stream did not end");
+    assert!(item.is_none());
+    stopped
 }
 
-/// The grab ends by itself, without `stop_grabbing()`.
+/// The stream wakes the task that polled it last.
 #[tokio::test]
 #[ignore = "needs a shim and a camera"]
-async fn restart_after_counted_grab() -> PylonResult<()> {
-    let mut cam = create_first_device()?;
-    cam.open()?;
+async fn waiting_for_the_stream_can_be_cancelled() -> PylonResult<()> {
+    let camera = open_camera()?;
+    never_trigger(&camera)?;
+    camera.start_grabbing(&GrabOptions::default())?;
+    let mut stream = camera.stream()?;
     for _ in 0..3 {
-        let mut images = 0;
-        cam.start_grabbing(&GrabOptions::default().count(5))?;
-        while let Some(res) = cam.next().await {
-            images += 1;
-            assert!(res.grab_succeeded()?);
-        }
-        assert_eq!(images, 5);
+        let item = tokio::time::timeout(Duration::from_millis(20), stream.next()).await;
+        assert!(item.is_err(), "there should be no image");
     }
+    let trigger = camera.node_map()?.command_node("TriggerSoftware")?;
+    trigger.execute(true)?;
+    let result = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
+    assert!(result.unwrap().unwrap()?.grab_succeeded()?);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a shim and a camera"]
+fn stream_needs_a_tokio_runtime() -> PylonResult<()> {
+    let camera = open_camera()?;
+    camera.start_grabbing(&GrabOptions::default())?;
+    let err = camera.stream().err().unwrap();
+    assert!(err.to_string().contains("tokio runtime"), "{err}");
     Ok(())
 }

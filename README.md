@@ -111,7 +111,8 @@ network is slower than that, make the image smaller.
 
 ## async stream with tokio
 
-Enable async stream support using tokio with the cargo feature `stream`. To try it:
+The cargo feature `stream` adds `InstantCamera::stream()`, which gives the grab
+results as an async stream. On Linux and macOS it needs a tokio runtime. To try it:
 
 ```bash
 cargo run --example async-grab --features stream

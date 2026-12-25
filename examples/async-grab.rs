@@ -5,7 +5,7 @@ const COUNT_IMAGES_TO_GRAB: u32 = 100;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Create an instant camera object with the camera device found first.
-    let mut camera = pylon_shimload::create_first_device()?;
+    let camera = pylon_shimload::create_first_device()?;
 
     // Print the model name of the camera.
     println!("Using device {:?}", camera.device_info()?.model_name()?);
@@ -32,7 +32,9 @@ async fn main() -> anyhow::Result<()> {
     // Note that getting the next image from the async stream, is awaited. Which means it's
     // blocked here, but while waiting other async parts of your application may do useful
     // work. That's the purpose of async-await.
-    while let Some(grab_result) = camera.next().await {
+    let mut stream = camera.stream()?;
+    while let Some(grab_result) = stream.next().await {
+        let grab_result = grab_result?;
         // Image grabbed successfully?
         if grab_result.grab_succeeded()? {
             // Access the image data.

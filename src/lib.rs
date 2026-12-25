@@ -16,6 +16,8 @@
 use std::sync::{Arc, Mutex};
 
 pub use error::{ErrorKind, PylonError, PylonResult, ShimError};
+#[cfg(unix)]
+use ffi::WaitFor;
 use ffi::{CameraHandle, Handle, Object, op};
 pub use node::{BooleanNode, CommandNode, EnumNode, FloatNode, IntegerNode, NodeMap, StringNode};
 use runtime_impl::RuntimeLease;
@@ -31,17 +33,10 @@ mod shim_api;
 #[allow(unsafe_code)]
 mod shim_loader;
 
-#[cfg(all(not(target_os = "windows"), feature = "stream"))]
-mod stream_unix;
-
 #[cfg(feature = "stream")]
-use std::cell::RefCell;
-
-#[cfg(all(target_os = "windows", feature = "stream"))]
-use std::thread::JoinHandle;
-
-#[cfg(all(target_os = "windows", feature = "stream"))]
-mod stream_windows;
+mod stream;
+#[cfg(feature = "stream")]
+pub use stream::GrabStream;
 
 // Before changing this, read docs/breaking-changes.md: it has the policy for
 // ABI versions and lists the changes that are waiting for the next one.
@@ -341,10 +336,6 @@ pub fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<InstantCamera>
 /// Camera handle used to open, configure, and grab from a device.
 pub struct InstantCamera {
     handle: CameraHandle,
-    #[cfg(all(not(target_os = "windows"), feature = "stream"))]
-    pub(crate) fd: RefCell<Option<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>>,
-    #[cfg(all(target_os = "windows", feature = "stream"))]
-    pub(crate) wait_thread: RefCell<Option<JoinHandle<()>>>,
     /// Kept last so that runtime lease outlives native pointer drops.
     _runtime: RuntimeLease,
 }
@@ -354,10 +345,6 @@ impl InstantCamera {
         InstantCamera {
             handle: handle.into(),
             _runtime: runtime,
-            #[cfg(all(not(target_os = "windows"), feature = "stream"))]
-            fd: RefCell::new(None),
-            #[cfg(all(target_os = "windows", feature = "stream"))]
-            wait_thread: RefCell::new(None),
         }
     }
 
@@ -388,32 +375,15 @@ impl InstantCamera {
 
     /// Starts grabbing using the supplied options.
     pub fn start_grabbing(&self, options: &GrabOptions) -> PylonResult<()> {
-        {
-            // We assign the wait-object fd here for using it in the stream.
-            #[cfg(all(not(target_os = "windows"), feature = "stream"))]
-            {
-                if tokio::runtime::Handle::try_current().is_ok() {
-                    self.fd.replace(Some(ffi::watch(self.grab_result_fd()?)?));
-                }
-            }
-
-            self.handle.start_grabbing(
-                options.count.map_or(-1, i64::from),
-                options.strategy.unwrap_or(GrabStrategy::OneByOne) as i32,
-            )
-        }
+        self.handle.start_grabbing(
+            options.count.map_or(-1, i64::from),
+            options.strategy.unwrap_or(GrabStrategy::OneByOne) as i32,
+        )
     }
 
     /// Stops any active grab operation.
     pub fn stop_grabbing(&self) -> PylonResult<()> {
-        {
-            self.handle.call(op!(camera_stop_grabbing))?;
-            #[cfg(all(not(target_os = "windows"), feature = "stream"))]
-            self.fd.replace(None);
-            #[cfg(all(target_os = "windows", feature = "stream"))]
-            self.wait_thread.replace(None);
-            Ok(())
-        }
+        self.handle.call(op!(camera_stop_grabbing))
     }
 
     /// Returns `true` while the camera is actively grabbing.
@@ -460,12 +430,7 @@ impl InstantCamera {
     /// camera is dropped.
     #[cfg(unix)]
     pub fn grab_result_fd(&self) -> PylonResult<std::os::fd::OwnedFd> {
-        self.handle.grab_result_wait_object()?.dup_fd()
-    }
-
-    #[cfg(all(target_os = "windows", feature = "stream"))]
-    pub(crate) fn get_grab_result_wait_object(&self) -> PylonResult<Handle<ffi::WaitObject>> {
-        self.handle.grab_result_wait_object()
+        self.handle.wait_object(WaitFor::GrabResult)?.dup_fd()
     }
 }
 

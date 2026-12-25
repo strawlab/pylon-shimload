@@ -352,13 +352,27 @@ impl Camera {
         }
     }
 
-    /// Gets a wait object that is signaled while a grab result is available.
     #[cfg(any(unix, feature = "stream"))]
-    pub(crate) fn grab_result_wait_object(&self) -> PylonResult<Handle<WaitObject>> {
+    pub(crate) fn wait_object(&self, what: WaitFor) -> PylonResult<Handle<WaitObject>> {
         let op = op!(camera_get_wait_object);
         // SAFETY: `self` is a valid object.
-        unsafe { read_object(op.name, |out, error| (op.func)(self, 0, out, error)) }
+        unsafe {
+            read_object(op.name, |out, error| {
+                (op.func)(self, what as i32, out, error)
+            })
+        }
     }
+}
+
+/// What a wait object of a camera is signaled for, `PYLON_WAIT_*`.
+#[cfg(any(unix, feature = "stream"))]
+#[derive(Clone, Copy)]
+pub(crate) enum WaitFor {
+    /// A grab result is available.
+    GrabResult = 0,
+    /// The camera is not grabbing.
+    #[cfg(all(unix, feature = "stream"))]
+    GrabStop = 1,
 }
 
 /// Owns a camera, and lets only one thread at a time retrieve results from it.
