@@ -16,8 +16,8 @@
 extern "C" {
 #endif
 
-/* Before changing this, read docs/breaking-changes.md: it lists the changes
- * that are waiting for the next ABI version. */
+/* Before changing this, read docs/breaking-changes.md: it has the policy for
+ * ABI versions and lists the changes that are waiting for the next one. */
 #define PYLON_CABI_VERSION 1
 
 typedef struct pylon_cabi_api pylon_cabi_api;
@@ -207,6 +207,7 @@ const char *wait_object_wait(const void *p, uint64_t timeout_ms, int *out);
 #endif
 
 struct pylon_cabi_api {
+    /* These two fields are the same in every ABI version. */
     uint32_t abi_version;
     uint32_t struct_size;
 
@@ -362,6 +363,7 @@ struct pylon_cabi_api {
 };
 
 const pylon_cabi_api *pylon_cabi_get_api(void);
+/* The crate looks up this name. It is the same in every ABI version. */
 const pylon_shim_api *pylon_shim_get_api(void);
 
 /* Describes this build of the shim: its ABI version, the pylon SDK it was

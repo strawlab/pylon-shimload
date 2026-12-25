@@ -36,8 +36,8 @@ use std::thread::JoinHandle;
 #[cfg(all(target_os = "windows", feature = "stream"))]
 mod stream_windows;
 
-// Before changing this, read docs/breaking-changes.md: it lists the changes
-// that are waiting for the next ABI version.
+// Before changing this, read docs/breaking-changes.md: it has the policy for
+// ABI versions and lists the changes that are waiting for the next one.
 pub(crate) const EXPECTED_CABI_VERSION: u32 = 1;
 
 // =========================================================================

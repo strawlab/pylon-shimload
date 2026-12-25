@@ -69,6 +69,13 @@ cargo run --example async-grab --features stream,tokio/rt-multi-thread
 Shims for different platforms and Pylon versions can be found at
 https://strawlab.org/assets/libpylon-cabi/precompiled/.
 
+A shim has an ABI version, which must be the one the crate needs. It is the
+`v1` in the names of the files.
+
+| `pylon-shimload` | shim ABI |
+| ---------------- | -------- |
+| 0.1              | 1        |
+
 A compiled shim comes with conditions that the source code does not: see
 [Basler pylon notice](#basler-pylon-notice) below.
 
@@ -162,8 +169,9 @@ On Linux the shim also carries the SONAME `libpylon-cabi.so.<ABI version>`
 
 ### Changing the shim ABI
 
-Changes that need a new ABI version, or a breaking release of the crate, are
-collected in [`docs/breaking-changes.md`](docs/breaking-changes.md).
+The shim ABI and the crate have separate versions. How they relate, and the
+changes that are waiting for a breaking release of either, is described in
+[`docs/breaking-changes.md`](docs/breaking-changes.md).
 
 ### Reproducible build of the shim
 
