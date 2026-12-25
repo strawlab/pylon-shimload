@@ -15,10 +15,12 @@
 
 use std::ffi::c_int;
 
+pub use error::{PylonError, PylonResult, ShimError};
 use ffi::{Handle, Object, op};
 use runtime_impl::RuntimeLease;
 use stale::{Epoch, Tied};
 
+mod error;
 #[allow(unsafe_code)]
 mod ffi;
 #[allow(unsafe_code)]
@@ -42,142 +44,6 @@ mod stream_windows;
 // Before changing this, read docs/breaking-changes.md: it has the policy for
 // ABI versions and lists the changes that are waiting for the next one.
 pub(crate) const EXPECTED_CABI_VERSION: u32 = 1;
-
-// =========================================================================
-// Error type
-// =========================================================================
-
-/// Errors returned by this crate.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum PylonError {
-    /// A general error message produced by this crate.
-    Msg(String),
-    /// A shim call returned an error string.
-    ShimCallFailed {
-        /// Logical shim operation name.
-        op: &'static str,
-        /// Rust callsite where the failing shim function was invoked.
-        callsite: String,
-        /// Error message returned by the shim.
-        err_str: String,
-    },
-    /// A shim call reported success but returned invalid output.
-    InvalidShimOutput {
-        /// Logical shim operation name.
-        op: &'static str,
-        /// Description of which output invariant failed.
-        detail: String,
-    },
-    /// The shim library could not be opened.
-    DlOpenFailed {
-        /// The attempted shim library path.
-        path: std::ffi::OsString,
-        source: String,
-    },
-    /// A lower-level error reported while loading or validating the shim.
-    ShimError(ShimError),
-    /// A parameter node was used after the node map it belongs to was
-    /// destroyed: its camera was dropped, or its grab result was dropped or
-    /// used for another image. See [`NodeMap`].
-    StaleNode,
-}
-
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-/// Errors encountered while loading the C ABI shim.
-pub enum ShimError {
-    /// A required symbol could not be loaded from the shim.
-    SymbolLoadFailed {
-        /// The shim library path.
-        path: std::ffi::OsString,
-        /// The missing or invalid symbol name.
-        symbol: String,
-        /// The dynamic loader error string.
-        err_str: String,
-    },
-    /// The shim returned a null API table pointer.
-    NullApi {
-        /// The shim library path.
-        path: std::ffi::OsString,
-    },
-    /// The shim API table is smaller than this crate expects.
-    ApiTableTooSmall {
-        /// The shim library path.
-        path: std::ffi::OsString,
-        /// The API table size reported by the shim.
-        got: u32,
-        /// The minimum API table size required by this crate.
-        need: u32,
-    },
-    /// The shim ABI version does not match this crate.
-    IncompatibleAbiVersion {
-        /// The shim library path.
-        path: std::ffi::OsString,
-        /// The ABI version reported by the shim.
-        got: u32,
-        /// The ABI version required by this crate.
-        need: u32,
-    },
-}
-
-impl PylonError {
-    fn new(msg: String) -> Self {
-        PylonError::Msg(msg)
-    }
-}
-
-impl From<std::str::Utf8Error> for PylonError {
-    fn from(_: std::str::Utf8Error) -> PylonError {
-        PylonError::new("Cannot convert C++ string to UTF-8".to_string())
-    }
-}
-
-impl From<std::io::Error> for PylonError {
-    fn from(orig: std::io::Error) -> PylonError {
-        PylonError::new(orig.to_string())
-    }
-}
-
-impl std::fmt::Display for PylonError {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            PylonError::Msg(msg) => write!(f, "PylonError({})", msg),
-            PylonError::ShimCallFailed {
-                op,
-                callsite,
-                err_str,
-            } => write!(
-                f,
-                "PylonError(ShimCallFailed {op} at {callsite}: {err_str})"
-            ),
-            PylonError::InvalidShimOutput { op, detail } => {
-                write!(f, "PylonError(InvalidShimOutput {op}: {detail})")
-            }
-            PylonError::DlOpenFailed { path, source } => write!(
-                f,
-                "There was a problem opening the `libpylon-cabi` shim library. The path was specified \
-                as {path:?}. You can force a specific path \
-                to the shim library using the `PYLON_CABI` environment variable. Shim libraries can \
-                be downloaded from https://strawlab.org/assets/libpylon-cabi/precompiled/ or built \
-                from source. You need v{EXPECTED_CABI_VERSION} of the shim library for this version of `pylon-shimload`.\
-                \n\nThe source of the error was:\n\n\
-                {source}"
-            ),
-            PylonError::ShimError(err) => write!(f, "PylonError(ShimError: {err:?})"),
-            PylonError::StaleNode => write!(
-                f,
-                "PylonError(StaleNode: this node can no longer be used, because its camera was \
-                dropped, or its grab result was dropped or used for another image)"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for PylonError {}
-
-/// Convenient result type used throughout the crate.
-pub type PylonResult<T> = Result<T, PylonError>;
 
 // =========================================================================
 // Public enums
@@ -1153,8 +1019,8 @@ impl WaitObject {
 // =========================================================================
 
 fn path_to_string<P: AsRef<std::path::Path>>(path: P) -> PylonResult<String> {
-    match path.as_ref().to_str() {
-        Some(filename) => Ok(filename.into()),
-        None => Err(PylonError::new("Cannot convert path to UTF-8".to_string())),
-    }
+    let path = path.as_ref();
+    path.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| PylonError::Msg(format!("the path {path:?} is not valid UTF-8")))
 }

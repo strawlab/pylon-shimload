@@ -32,7 +32,6 @@
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::marker::{PhantomData, PhantomPinned};
 use std::ops::Deref;
-use std::panic::Location;
 use std::ptr::{NonNull, null, null_mut};
 
 use crate::shim_loader::shim;
@@ -74,14 +73,12 @@ pub(crate) trait Object: Sized {
     }
 
     /// Calls a function without arguments.
-    #[track_caller]
     fn call(&self, op: Op<unsafe extern "C" fn(*mut Self) -> CError>) -> PylonResult<()> {
         // SAFETY: `self` is a valid object.
         unsafe { check(op.name, (op.func)(self.as_ptr())) }
     }
 
     /// Calls a function with one argument.
-    #[track_caller]
     fn call_with<A: Scalar>(
         &self,
         op: Op<unsafe extern "C" fn(*mut Self, A) -> CError>,
@@ -92,7 +89,6 @@ pub(crate) trait Object: Sized {
     }
 
     /// Calls a function with two arguments.
-    #[track_caller]
     fn call_with2<A: Scalar, B: Scalar>(
         &self,
         op: Op<unsafe extern "C" fn(*mut Self, A, B) -> CError>,
@@ -104,7 +100,6 @@ pub(crate) trait Object: Sized {
     }
 
     /// Calls a function with a string argument.
-    #[track_caller]
     fn call_with_str(
         &self,
         op: Op<unsafe extern "C" fn(*mut Self, *const c_char, usize) -> CError>,
@@ -120,7 +115,6 @@ pub(crate) trait Object: Sized {
     }
 
     /// Reads a number.
-    #[track_caller]
     fn get<V: Scalar>(
         &self,
         op: Op<unsafe extern "C" fn(*const Self, *mut V) -> CError>,
@@ -132,7 +126,6 @@ pub(crate) trait Object: Sized {
     }
 
     /// Reads a string.
-    #[track_caller]
     fn get_string(
         &self,
         op: Op<unsafe extern "C" fn(*const Self, *mut *mut c_char) -> CError>,
@@ -147,7 +140,6 @@ pub(crate) trait Object: Sized {
     }
 
     /// Reads the string with the given name.
-    #[track_caller]
     fn get_string_by_name(
         &self,
         op: Op<unsafe extern "C" fn(*const Self, *const c_char, usize, *mut *mut c_char) -> CError>,
@@ -166,7 +158,6 @@ pub(crate) trait Object: Sized {
 
     /// Reads a list of strings. `free` must be the function that frees the
     /// lists returned by `op`.
-    #[track_caller]
     fn get_strings(
         &self,
         op: Op<unsafe extern "C" fn(*const Self, *mut *mut *mut c_char, *mut usize) -> CError>,
@@ -191,7 +182,6 @@ pub(crate) trait Object: Sized {
     }
 
     /// Gets a new object.
-    #[track_caller]
     fn get_object<U: Owned>(
         &self,
         op: Op<unsafe extern "C" fn(*const Self, *mut *mut U) -> CError>,
@@ -206,7 +196,6 @@ pub(crate) trait Object: Sized {
     }
 
     /// Gets a new object for the given name.
-    #[track_caller]
     fn get_object_by_name<U: Owned>(
         &self,
         op: Op<unsafe extern "C" fn(*const Self, *const c_char, usize, *mut *mut U) -> CError>,
@@ -224,7 +213,6 @@ pub(crate) trait Object: Sized {
     }
 
     /// Gets an object that belongs to this one.
-    #[track_caller]
     fn get_ref<U: Object>(
         &self,
         op: Op<unsafe extern "C" fn(*const Self, *mut *const U) -> CError>,
@@ -327,7 +315,6 @@ impl Scalar for f64 {}
 // =========================================================================
 
 /// Creates an object that does not come from another one.
-#[track_caller]
 pub(crate) fn create<T: Owned>(
     op: Op<unsafe extern "C" fn(*mut *mut T) -> CError>,
 ) -> PylonResult<Handle<T>> {
@@ -406,7 +393,6 @@ impl Camera {
     ///
     /// The old content of `result` is released, so nothing may borrow from it.
     /// This is why it is a `&mut`.
-    #[track_caller]
     pub(crate) fn retrieve_result(
         &self,
         timeout_ms: u32,
@@ -434,7 +420,6 @@ impl Camera {
 }
 
 impl GrabResult {
-    #[track_caller]
     pub(crate) fn buffer(&self) -> PylonResult<&[u8]> {
         let op = op!(grab_result_buffer);
         let mut data = null();
@@ -456,7 +441,6 @@ impl GrabResult {
 
 impl NodeMap {
     /// Calls `node_map_load` or `node_map_load_from_string`.
-    #[track_caller]
     pub(crate) fn load(
         &self,
         op: Op<unsafe extern "C" fn(*const Self, *const c_char, usize, c_int) -> CError>,
@@ -472,7 +456,6 @@ impl NodeMap {
         }
     }
 
-    #[track_caller]
     pub(crate) fn save(&self, filename: &str) -> PylonResult<()> {
         let op = op!(node_map_save);
         // SAFETY: `self` is a valid object, pointer and length are of a `str`.
@@ -488,7 +471,6 @@ impl NodeMap {
 #[cfg(all(target_os = "windows", feature = "stream"))]
 impl WaitObject {
     /// Returns whether the object was signaled before the timeout.
-    #[track_caller]
     pub(crate) fn wait(&self, timeout_ms: u64) -> PylonResult<bool> {
         let op = op!(wait_object_wait);
         let mut signaled = 0;
@@ -507,15 +489,12 @@ impl WaitObject {
 /// # Safety
 ///
 /// `err` must be null or an error message from the shim that was not freed yet.
-#[track_caller]
 unsafe fn check(name: &'static str, err: CError) -> PylonResult<()> {
     let Some(err) = NonNull::new(err.cast_mut()) else {
         return Ok(());
     };
-    let caller = Location::caller();
     Err(PylonError::ShimCallFailed {
         op: name,
-        callsite: format!("{}:{}", caller.file(), caller.line()),
         // SAFETY: promised by the caller.
         err_str: unsafe { take_str(err) },
     })

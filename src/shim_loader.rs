@@ -5,8 +5,9 @@
  * Symbol names mirror the C interface in include/pylon-cxx-shim.h.
  */
 
+use std::error::Error as _;
 use std::ffi::{OsString, c_char, c_int, c_void};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::ffi::{self, CError};
 use crate::{EXPECTED_CABI_VERSION, PylonError, ShimError};
@@ -269,7 +270,7 @@ fn check_default_path(
         None if loaded => "the shim is already loaded".to_string(),
         None => return Ok(()),
     };
-    Err(PylonError::new(format!(
+    Err(PylonError::Msg(format!(
         "cannot set the default shim path to {path:?}: {reason}"
     )))
 }
@@ -294,39 +295,31 @@ fn choose_path(env_path: Option<OsString>, default_path: Option<OsString>) -> Os
 }
 
 /// Describe a failure to open the shim library at `path`.
-///
-/// `libloading` reports this as `DlOpen` on Unix and as `LoadLibraryExW` on
-/// Windows. Both become [`PylonError::DlOpenFailed`], which names the path.
 fn open_error(path: &std::ffi::OsStr, err: libloading::Error) -> PylonError {
-    let source = match err {
+    let mut reason = match err {
         libloading::Error::DlOpen { source } => format!("{source}"),
-        libloading::Error::DlOpenUnknown | libloading::Error::LoadLibraryExWUnknown => {
-            "the operating system reported no reason".to_string()
-        }
         libloading::Error::LoadLibraryExW { source } => {
-            let mut msg = format!("{source} (Windows error code {source:?})");
-            // Windows gives the same "module could not be found" error for a
-            // missing shim and for a shim whose own dependencies are missing.
-            if std::path::Path::new(path).is_file() {
-                msg.push_str(
-                    "\n\nThe shim library file exists, so a library it depends on could \
-                    probably not be found or loaded. Check that the Pylon runtime it was \
-                    built against is installed and that its DLLs are on the PATH.",
-                );
-            }
-            msg
+            format!("{source} (Windows error code {source:?})")
         }
-        other_err => {
-            return PylonError::new(format!(
-                "Unexpected error loading shim library {path:?}: {other_err:?}"
-            ));
-        }
+        other => format!("{other}"),
     };
+    // Windows gives the same "module could not be found" error for a missing
+    // shim and for a shim whose own dependencies are missing.
+    if cfg!(windows) && std::path::Path::new(path).is_file() {
+        reason.push_str(
+            "\n\nThe shim library file exists, so a library it depends on could probably not be \
+             found or loaded. Check that the Pylon runtime it was built against is installed and \
+             that its DLLs are on the PATH.",
+        );
+    }
     PylonError::DlOpenFailed {
         path: path.to_os_string(),
-        source,
+        source: Arc::from(Box::from(reason)),
     }
 }
+
+/// The entry point of the shim. It has this name in every ABI version.
+const GET_API: &str = "pylon_shim_get_api";
 
 /// Loads the shim library and resolves all symbols, returning an error if any step fails.
 fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
@@ -337,30 +330,24 @@ fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
     // published.  The caller is responsible for providing a valid path.
     let lib =
         unsafe { libloading::Library::new(path_ref) }.map_err(|err| open_error(path_ref, err))?;
-    let pylon_get_api = {
-        let symbol = "pylon_shim_get_api";
-        let s: libloading::Symbol<unsafe extern "C" fn() -> *const ShimApi> = unsafe {
-            lib.get(symbol).map_err(|err| {
-                PylonError::ShimError(ShimError::SymbolLoadFailed {
-                    path: path_ref.to_os_string(),
-                    symbol: symbol.to_string(),
-                    err_str: format!("{err:?}"),
-                })
-            })?
-        };
-        *s
-    };
+    // SAFETY: this symbol has the same type in every ABI version.
+    let get_api =
+        unsafe { lib.get::<unsafe extern "C" fn() -> *const ShimApi>(GET_API) }.map_err(|err| {
+            ShimError::SymbolLoadFailed {
+                path: path.clone(),
+                symbol: GET_API.to_string(),
+                err_str: err.source().unwrap_or(&err).to_string(),
+            }
+        })?;
+    let build_info = read_build_info(&lib);
 
-    let api_ptr = unsafe { pylon_get_api() };
-    if api_ptr.is_null() {
-        return Err(PylonError::ShimError(ShimError::NullApi {
-            path: path_ref.to_os_string(),
-        }));
+    // SAFETY: the function has no preconditions.
+    let api = unsafe { get_api() };
+    if api.is_null() {
+        return Err(ShimError::NullApi { path }.into());
     }
     // SAFETY: the shim returned a pointer to its static API table.
-    let api = unsafe { check_api_table(api_ptr, path_ref) }.map_err(PylonError::ShimError)?;
-
-    let build_info = read_build_info(&lib);
+    let api = unsafe { check_api_table(api, path_ref, &build_info) }?;
     // SAFETY: the type is that of the declaration in the shim's header.
     let create_device_by_ip = unsafe { lib.get("pylon_cabi_create_device_by_ip") }
         .ok()
@@ -387,6 +374,7 @@ fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
 unsafe fn check_api_table(
     api: *const ShimApi,
     path: &std::ffi::OsStr,
+    build_info: &Option<String>,
 ) -> Result<&'static ShimApi, ShimError> {
     // SAFETY: every ABI version starts with these two fields. The table may be
     // smaller than `ShimApi`, so there must be no reference to it yet.
@@ -397,6 +385,7 @@ unsafe fn check_api_table(
             path: path.to_os_string(),
             got: abi_version,
             need: EXPECTED_CABI_VERSION,
+            build_info: build_info.clone(),
         });
     }
 
@@ -406,6 +395,7 @@ unsafe fn check_api_table(
             path: path.to_os_string(),
             got: struct_size,
             need: expected_struct_size,
+            build_info: build_info.clone(),
         });
     }
 
@@ -479,7 +469,7 @@ mod tests {
 
         let check = |abi_version, struct_size| {
             let table = Header(abi_version, struct_size);
-            unsafe { check_api_table((&raw const table).cast(), "shim".as_ref()) }.err()
+            unsafe { check_api_table((&raw const table).cast(), "shim".as_ref(), &None) }.err()
         };
         assert!(matches!(
             check(EXPECTED_CABI_VERSION + 1, 8),

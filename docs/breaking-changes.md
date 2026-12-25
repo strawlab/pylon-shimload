@@ -196,19 +196,9 @@ it. Either repair the Windows version or remove it until it is needed.
 
 ### Errors
 
-- `ShimCallFailed::callsite` always names a line in this crate's own
-  `src/lib.rs`, with the path it had on the machine that compiled it. The
-  public methods are not `#[track_caller]`, so the caller that is tracked is
-  the public method. Remove the field, as `op` says the same.
-- `Display` wraps every message in `PylonError(...)` and prints a `ShimError`
-  with `{:?}`. `ShimError` implements neither `Display` nor `Error`.
-- `DlOpenFailed::source` is a `String`. A field of this name is expected to be
-  the error that `Error::source()` returns, which is not implemented.
-- `From<std::io::Error>` and `From<std::str::Utf8Error>` turn these errors
-  into `Msg` and lose what they were.
-- A caller cannot tell a timeout from a removed device or from a node that is
-  not writable, except by reading the message. This needs the shim to say
-  which it was, see ABI 2.
+A caller cannot tell a timeout from a removed device or from a node that is not
+writable, except by reading the message. This needs the shim to say which it
+was, see ABI 2.
 
 ### Smaller changes to the API
 
@@ -219,14 +209,6 @@ it. Either repair the Windows version or remove it until it is needed.
 - `GrabResult::stride()` returns 0 if pylon cannot compute the stride, because
   the shim ignores the result of `GetStride()`. Return an error or an `Option`.
 - `DeviceInfo::clone()` panics if the shim reports an error.
-
-### Shim errors name the shim's build
-
-`ShimError::IncompatibleAbiVersion` and `ShimError::ApiTableTooSmall` give the
-path and the numbers, but not the build info of the shim that was found.
-Adding a field breaks code that matches these variants with all their fields.
-Add the build info, and mark the variants `#[non_exhaustive]` so that later
-additions do not break again.
 
 ### Look for the versioned library name first
 

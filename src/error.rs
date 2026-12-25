@@ -1,0 +1,209 @@
+//! The errors of this crate.
+
+use std::error::Error;
+use std::ffi::OsString;
+use std::fmt;
+use std::sync::Arc;
+
+use crate::EXPECTED_CABI_VERSION;
+
+/// Convenient result type used throughout the crate.
+pub type PylonResult<T> = Result<T, PylonError>;
+
+/// Errors returned by this crate.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum PylonError {
+    /// A general error message produced by this crate.
+    Msg(String),
+    /// A shim call returned an error.
+    #[non_exhaustive]
+    ShimCallFailed {
+        /// Logical shim operation name.
+        op: &'static str,
+        /// Error message returned by the shim.
+        err_str: String,
+    },
+    /// A shim call reported success but returned invalid output.
+    #[non_exhaustive]
+    InvalidShimOutput {
+        /// Logical shim operation name.
+        op: &'static str,
+        /// Description of which output invariant failed.
+        detail: String,
+    },
+    /// The shim library could not be opened.
+    #[non_exhaustive]
+    DlOpenFailed {
+        /// The attempted shim library path.
+        path: OsString,
+        /// The reason given by the operating system.
+        source: Arc<dyn Error + Send + Sync>,
+    },
+    /// A lower-level error reported while loading or validating the shim.
+    ShimError(ShimError),
+    /// An error of the operating system.
+    Io(Arc<std::io::Error>),
+    /// A parameter node was used after the node map it belongs to was
+    /// destroyed: its camera was dropped, or its grab result was dropped or
+    /// used for another image. See [`NodeMap`](crate::NodeMap).
+    StaleNode,
+}
+
+impl fmt::Display for PylonError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            PylonError::Msg(msg) => f.write_str(msg),
+            PylonError::ShimCallFailed { op, err_str } => write!(f, "{op} failed: {err_str}"),
+            PylonError::InvalidShimOutput { op, detail } => {
+                write!(f, "{op} returned an invalid result: {detail}")
+            }
+            PylonError::DlOpenFailed { path, source: _ } => write!(
+                f,
+                "could not open the shim library {path:?}. {}",
+                HowToGetShim
+            ),
+            PylonError::ShimError(err) => err.fmt(f),
+            PylonError::Io(err) => err.fmt(f),
+            PylonError::StaleNode => f.write_str(
+                "this node can no longer be used, because its camera was dropped, or its grab \
+                 result was dropped or used for another image",
+            ),
+        }
+    }
+}
+
+impl Error for PylonError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            PylonError::DlOpenFailed { source, .. } => Some(&**source),
+            // `Display` shows these two themselves, so go on with their source.
+            PylonError::ShimError(err) => err.source(),
+            PylonError::Io(err) => err.source(),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for PylonError {
+    fn from(err: std::io::Error) -> PylonError {
+        PylonError::Io(Arc::new(err))
+    }
+}
+
+impl From<ShimError> for PylonError {
+    fn from(err: ShimError) -> PylonError {
+        PylonError::ShimError(err)
+    }
+}
+
+/// Errors encountered while loading the C ABI shim.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum ShimError {
+    /// A required symbol could not be loaded from the shim.
+    #[non_exhaustive]
+    SymbolLoadFailed {
+        /// The shim library path.
+        path: OsString,
+        /// The missing or invalid symbol name.
+        symbol: String,
+        /// The dynamic loader error string.
+        err_str: String,
+    },
+    /// The shim returned a null API table pointer.
+    #[non_exhaustive]
+    NullApi {
+        /// The shim library path.
+        path: OsString,
+    },
+    /// The shim API table is smaller than this crate expects.
+    #[non_exhaustive]
+    ApiTableTooSmall {
+        /// The shim library path.
+        path: OsString,
+        /// The API table size reported by the shim.
+        got: u32,
+        /// The minimum API table size required by this crate.
+        need: u32,
+        /// The shim's description of its own build, if it has one.
+        build_info: Option<String>,
+    },
+    /// The shim ABI version does not match this crate.
+    #[non_exhaustive]
+    IncompatibleAbiVersion {
+        /// The shim library path.
+        path: OsString,
+        /// The ABI version reported by the shim.
+        got: u32,
+        /// The ABI version required by this crate.
+        need: u32,
+        /// The shim's description of its own build, if it has one.
+        build_info: Option<String>,
+    },
+}
+
+impl fmt::Display for ShimError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let build_info = match self {
+            ShimError::SymbolLoadFailed {
+                path,
+                symbol,
+                err_str,
+            } => {
+                write!(f, "the library {path:?} has no usable {symbol}: {err_str}")?;
+                &None
+            }
+            ShimError::NullApi { path } => {
+                write!(f, "the shim library {path:?} returned no API table")?;
+                &None
+            }
+            ShimError::ApiTableTooSmall {
+                path,
+                got,
+                need,
+                build_info,
+            } => {
+                write!(
+                    f,
+                    "the API table of the shim library {path:?} has {got} bytes instead of at \
+                     least {need}"
+                )?;
+                build_info
+            }
+            ShimError::IncompatibleAbiVersion {
+                path,
+                got,
+                need,
+                build_info,
+            } => {
+                write!(
+                    f,
+                    "the shim library {path:?} has ABI version {got}, but version {need} is needed"
+                )?;
+                build_info
+            }
+        };
+        if let Some(build_info) = build_info {
+            write!(f, " ({build_info})")?;
+        }
+        write!(f, ". {HowToGetShim}")
+    }
+}
+
+impl Error for ShimError {}
+
+/// The advice that ends every message about a shim that cannot be used.
+struct HowToGetShim;
+
+impl fmt::Display for HowToGetShim {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "This version of `pylon-shimload` needs a shim library of ABI version \
+             {EXPECTED_CABI_VERSION}. The environment variable `PYLON_CABI` can give its path. Shim \
+             libraries can be downloaded from \
+             https://strawlab.org/assets/libpylon-cabi/precompiled/ or built from source."
+        )
+    }
+}
