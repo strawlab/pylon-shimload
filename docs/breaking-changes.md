@@ -70,16 +70,22 @@ In 0.2, give the node types the lifetime of the node map
 (`IntegerNode<'parent>`), so that the compiler refuses this. Then remove
 `src/stale.rs` and `PylonError::StaleNode`.
 
-What was seen with pylon 7.3.0, an emulated camera and valgrind (2026-12-25):
+What was seen with pylon 7.3.0 and valgrind (2026-12-25), with an emulated
+camera and with a GigE camera (a2A1920-51gcBAS):
 
 - Before the check, using a node after its camera was dropped read freed
   memory. Dropping such a node without using it did not, so a stale node can
   be destroyed in the normal way.
+- Before the check, a chunk data node (`ChunkTimestamp` of the GigE camera)
+  that was used after its grab result was dropped read freed memory, and the
+  program was aborted. After its grab result was used for the next image, the
+  node did not read freed memory: it returned the timestamp of the new image.
+  pylon seems to use the chunk data node map again. This is not a crash, but
+  it is the value of another image than the one the node was made for.
+- With the check, all of these return `PylonError::StaleNode`, and valgrind
+  finds no invalid access.
 - Using a node after `InstantCamera::close()` returns an error ("Node is not
-  readable"), and the node works again after `open()`. The next item says why
-  this is not enough to rely on.
-- The emulated camera has no chunk data. The check for the nodes of a grab
-  result was tested with a node that does not exist in the chunk data.
+  readable"), and the node works again after `open()`. See the next item.
 
 How to do it:
 
@@ -101,31 +107,43 @@ For users the change is small. Code that uses nodes as temporaries does not
 change. Code that names the types writes `IntegerNode<'_>`. The pylon backend
 of Strand Camera needed four such edits when this was tried.
 
-### Find out what `open()` and `close()` invalidate
+### What `open()` and `close()` invalidate
 
 Every method of `InstantCamera` takes `&self`, also `close()`. A `NodeMap`
 borrows from the camera, but the compiler lets `close()` be called while one
 exists. This is sound only if the node maps live as long as the camera object.
+pylon does not promise this. Its header only says that a device must be
+attached for `GetNodeMap()`, and open for `GetStreamGrabberNodeMap()`.
 
-With the emulated camera they do. The node maps and their nodes are the same
-objects before `Open()`, while open, after `Close()` and after a second
-`Open()`, and they are freed when the camera is destroyed. pylon does not
-promise this. Its header only says that a device must be attached for
-`GetNodeMap()`, and open for `GetStreamGrabberNodeMap()`. A GigE or USB camera
-reads its node map from the device when it is opened, and may free it when it
-is closed.
+It was checked on 2026-12-25 with pylon 7.3.0, for an emulated camera and for
+a GigE camera (a2A1920-51gcBAS), and for these it holds:
 
-Before 0.2, check a real GigE camera and a real USB camera: keep a `NodeMap`
-and a node across `close()` and `open()`, use both in each state, and run this
-under valgrind. (ASan cannot be used, because pylon loads its USB library with
-`RTLD_DEEPBIND`.) If anything is freed, `open()` and `close()` have to take
-`&mut self`, so that no node map and no node exists across them. If nothing is
-freed, keep `&self` and write here what was tested.
+- The five node maps are the same objects while the camera is open, after
+  `Close()` and after a second `Open()`. Those of the device, the transport
+  layer and the instant camera exist before the first `Open()` already.
+- A node of each of the five node maps, made while the camera was open, is not
+  freed by `Close()`, and works after the second `Open()`. While the camera is
+  closed, a node of the device returns an error ("Node is not readable"), and
+  the nodes of the other node maps return their values.
+- All of them are freed when the camera is destroyed, and not before.
+- While the camera is closed, the node maps of the stream grabber and the
+  event grabber cannot be asked for: pylon reports an error. The ones that
+  were got before stay valid.
+- The same from Rust: a `NodeMap` and a node that are kept across `close()`
+  and `open()` and used in each state give no invalid access under valgrind.
 
-If something is freed, a 0.1 release can be protected first, with the check
-that is there for stale nodes: end the epoch of the camera in `close()`, and
-let the methods of `NodeMap` check it, too. A node that is kept across
-`close()` and `open()` then returns an error where it works now.
+So `open()` and `close()` can keep `&self` for these. A USB camera was not
+checked, as none was at hand. Before 0.2, repeat the check with one: keep a
+`NodeMap` and a node across `close()` and `open()`, use both in each state,
+and run this under valgrind. (ASan cannot be used, because pylon loads its USB
+library with `RTLD_DEEPBIND`.)
+
+If a USB camera does free something, `open()` and `close()` have to take
+`&mut self`, so that no node map and no node exists across them. A 0.1 release
+can be protected first, with the check that is there for stale nodes: end the
+epoch of the camera in `close()`, and let the methods of `NodeMap` check it,
+too. A node that is kept across `close()` and `open()` then returns an error
+where it works now.
 
 ### Say which types can be shared between threads
 
