@@ -16,6 +16,8 @@ use crate::{EXPECTED_CABI_VERSION, PylonError, ShimError};
 ///
 /// This must match `struct pylon_cabi_api` in the C header, where every C++
 /// object is a `void *`.  Here each kind of object has its own type.
+///
+/// The first two fields are the same in every ABI version.
 #[repr(C)]
 pub(crate) struct ShimApi {
     pub abi_version: u32,
@@ -350,25 +352,8 @@ fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
             path: path_ref.to_os_string(),
         }));
     }
-    let api = unsafe { &(*api_ptr) };
-
-    let expected_struct_size = std::mem::size_of::<ShimApi>() as u32;
-    if api.struct_size < expected_struct_size {
-        return Err(PylonError::ShimError(ShimError::ApiTableTooSmall {
-            path: path_ref.to_os_string(),
-            got: api.struct_size,
-            need: expected_struct_size,
-        }));
-    }
-
-    let actual_version = api.abi_version;
-    if actual_version != EXPECTED_CABI_VERSION {
-        return Err(PylonError::ShimError(ShimError::IncompatibleAbiVersion {
-            path: path_ref.to_os_string(),
-            got: actual_version,
-            need: EXPECTED_CABI_VERSION,
-        }));
-    }
+    // SAFETY: the shim returned a pointer to its static API table.
+    let api = unsafe { check_api_table(api_ptr, path_ref) }.map_err(PylonError::ShimError)?;
 
     let build_info = read_build_info(&lib);
 
@@ -378,6 +363,44 @@ fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
         build_info,
         _lib: lib,
     })
+}
+
+/// Checks that the shim's API table is the one this crate was written for.
+///
+/// The version is checked first. The table of another ABI version can have any
+/// size, so its size says nothing.
+///
+/// # Safety
+///
+/// `api` must point to the API table of a shim of any ABI version, which must
+/// stay valid for the lifetime of the process.
+unsafe fn check_api_table(
+    api: *const ShimApi,
+    path: &std::ffi::OsStr,
+) -> Result<&'static ShimApi, ShimError> {
+    // SAFETY: every ABI version starts with these two fields. The table may be
+    // smaller than `ShimApi`, so there must be no reference to it yet.
+    let (abi_version, struct_size) = unsafe { ((*api).abi_version, (*api).struct_size) };
+
+    if abi_version != EXPECTED_CABI_VERSION {
+        return Err(ShimError::IncompatibleAbiVersion {
+            path: path.to_os_string(),
+            got: abi_version,
+            need: EXPECTED_CABI_VERSION,
+        });
+    }
+
+    let expected_struct_size = std::mem::size_of::<ShimApi>() as u32;
+    if struct_size < expected_struct_size {
+        return Err(ShimError::ApiTableTooSmall {
+            path: path.to_os_string(),
+            got: struct_size,
+            need: expected_struct_size,
+        });
+    }
+
+    // SAFETY: the table has the version and the size of a `ShimApi`.
+    Ok(unsafe { &*api })
 }
 
 /// Reads the shim's build-info string.
@@ -434,6 +457,28 @@ mod tests {
             PylonError::DlOpenFailed { path: reported, .. } => assert_eq!(reported, path),
             other => panic!("expected DlOpenFailed, got {:?}", other),
         }
+    }
+
+    /// A shim of another ABI version is reported as such, whatever the size of
+    /// its table.
+    #[test]
+    fn abi_version_is_checked_before_table_size() {
+        // The two fields that the table of every ABI version starts with.
+        #[repr(C, align(8))]
+        struct Header(u32, u32);
+
+        let check = |abi_version, struct_size| {
+            let table = Header(abi_version, struct_size);
+            unsafe { check_api_table((&raw const table).cast(), "shim".as_ref()) }.err()
+        };
+        assert!(matches!(
+            check(EXPECTED_CABI_VERSION + 1, 8),
+            Some(ShimError::IncompatibleAbiVersion { .. })
+        ));
+        assert!(matches!(
+            check(EXPECTED_CABI_VERSION, 8),
+            Some(ShimError::ApiTableTooSmall { .. })
+        ));
     }
 
     #[test]

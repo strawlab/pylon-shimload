@@ -101,7 +101,3 @@ Windows has no such convention, so a name has to be chosen there.
 - A `GrabResult` does not keep the pylon runtime alive, as `InstantCamera` and
   `DeviceInfo` do, so it can be destroyed after the runtime was terminated. No
   crash was seen from this, but it should hold a runtime lease, too.
-- The loader checks the table size before the ABI version. A shim of an older
-  ABI with a smaller table is therefore reported as "table too small" and not
-  as "incompatible ABI version". Checking the version first can be done at any
-  time.
