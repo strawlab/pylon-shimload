@@ -969,7 +969,8 @@ impl GrabResult {
     pub fn payload_size(&self) -> PylonResult<u32> {
         self.handle.get(op!(grab_result_payload_size))
     }
-    /// Returns the backing buffer capacity in bytes.
+    /// Returns the image size in bytes, as [`image_size`](Self::image_size) does,
+    /// and not the size of the allocated buffer.
     pub fn buffer_size(&self) -> PylonResult<u32> {
         self.handle.get(op!(grab_result_buffer_size))
     }
