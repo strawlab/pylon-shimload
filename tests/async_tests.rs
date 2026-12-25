@@ -110,6 +110,16 @@ async fn waiting_for_the_stream_can_be_cancelled() -> PylonResult<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "needs a shim and a camera"]
+async fn stream_can_run_in_a_task() -> PylonResult<()> {
+    let camera = open_camera()?;
+    camera.start_grabbing(&GrabOptions::default().count(10))?;
+    let task = tokio::spawn(async move { camera.stream()?.collect::<PylonResult<Vec<_>>>().await });
+    assert_eq!(task.await.unwrap()?.len(), 10);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "needs a shim and a camera"]

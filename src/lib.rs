@@ -9,6 +9,44 @@
 //! variable, or else the one the program gave to [`set_default_shim_path`], or
 //! else the platform's default library name, looked up in the standard library
 //! locations.
+//!
+//! # Threads
+//!
+//! | Type                                 | `Send` | `Sync` |
+//! | ------------------------------------ | ------ | ------ |
+//! | [`InstantCamera`]                    | yes    | yes    |
+//! | `GrabStream` (feature `stream`)      | yes    | no     |
+//! | [`DeviceInfo`]                       | yes    | yes    |
+//! | [`GrabResult`]                       | yes    | no     |
+//! | [`NodeMap`] and the types of nodes   | no     | no     |
+//!
+//! An [`InstantCamera`] can be used by several threads at the same time, without
+//! a mutex. One thread can wait for images while another one changes settings:
+//!
+//! ```no_run
+//! # use pylon_shimload::{GrabOptions, GrabResult, PylonResult, TimeoutHandling, create_first_device};
+//! # fn main() -> PylonResult<()> {
+//! let camera = create_first_device()?;
+//! camera.open()?;
+//! camera.start_grabbing(&GrabOptions::default().count(100))?;
+//! std::thread::scope(|scope| {
+//!     scope.spawn(|| -> PylonResult<()> {
+//!         let mut result = GrabResult::new()?;
+//!         while camera.retrieve_result(1000, &mut result, TimeoutHandling::ThrowException)? {
+//!             println!("{}", result.block_id()?);
+//!         }
+//!         Ok(())
+//!     });
+//!     camera.node_map()?.float_node("ExposureTime")?.set_value(2000.0)
+//! })
+//! # }
+//! ```
+//!
+//! Only one thread at a time can wait for the images of a camera, see
+//! [`InstantCamera::retrieve_result`]. A setting that is made of several nodes,
+//! such as a selector and its value, is not protected from other threads.
+//!
+//! To use a node in another thread, make it there: it is only a name.
 
 // Only these modules may use `unsafe`. The calls into the shim are in `ffi`.
 #![deny(unsafe_code)]
@@ -329,11 +367,41 @@ pub fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<InstantCamera>
     Ok(InstantCamera::new(runtime, handle))
 }
 
+/// The table under "Threads" in the documentation of the crate. That the other
+/// types are not `Send` or `Sync` is checked here:
+///
+/// ```compile_fail,E0277
+/// fn is_send<T: Send>() {}
+/// is_send::<pylon_shimload::NodeMap<'_>>();
+/// ```
+/// ```compile_fail,E0277
+/// fn is_send<T: Send>() {}
+/// is_send::<pylon_shimload::IntegerNode<'_>>();
+/// ```
+/// ```compile_fail,E0277
+/// fn is_sync<T: Sync>() {}
+/// is_sync::<pylon_shimload::GrabResult>();
+/// ```
+const _: () = {
+    const fn is_send<T: Send>() {}
+    const fn is_sync<T: Sync>() {}
+    is_send::<InstantCamera>();
+    is_sync::<InstantCamera>();
+    is_send::<DeviceInfo>();
+    is_sync::<DeviceInfo>();
+    is_send::<GrabResult>();
+    #[cfg(feature = "stream")]
+    is_send::<GrabStream<'_>>();
+};
+
 // -------------------------------------------------------------------------
 // InstantCamera
 // -------------------------------------------------------------------------
 
 /// Camera handle used to open, configure, and grab from a device.
+///
+/// Several threads can use it at the same time, see
+/// [Threads](crate#threads).
 pub struct InstantCamera {
     handle: CameraHandle,
     /// Kept last so that runtime lease outlives native pointer drops.
@@ -524,6 +592,18 @@ impl GrabResult {
         self.handle.get(op!(grab_result_padding_y))
     }
     /// Returns the image buffer.
+    ///
+    /// The grab result cannot be used for the next image while this is borrowed:
+    ///
+    /// ```compile_fail,E0502
+    /// # use pylon_shimload::{GrabResult, InstantCamera, PylonResult, TimeoutHandling};
+    /// # fn f(camera: &InstantCamera, result: &mut GrabResult) -> PylonResult<()> {
+    /// let image = result.buffer()?;
+    /// camera.retrieve_result(1000, result, TimeoutHandling::ThrowException)?;
+    /// println!("{}", image[0]); // error: cannot borrow `*result` as mutable
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn buffer(&self) -> PylonResult<&[u8]> {
         self.handle.buffer()
     }

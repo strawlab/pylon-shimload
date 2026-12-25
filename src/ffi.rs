@@ -272,8 +272,10 @@ objects! {
     WaitObject: wait_object_destroy;
 }
 
-// SAFETY: these objects can be used from any thread. Handles are not `Sync`, so
-// only one thread at a time uses an object through them.
+// SAFETY: these objects are not tied to the thread that made them. pylon says of a
+// grab result that it "can be used from any thread context". A camera has its own
+// lock, and a device info and a wait object are values of their own. Handles are
+// not `Sync`, so only one thread at a time uses an object through them.
 unsafe impl Send for Handle<Camera> {}
 unsafe impl Send for Handle<DeviceInfo> {}
 unsafe impl Send for Handle<GrabResult> {}
@@ -380,6 +382,15 @@ pub(crate) struct CameraHandle {
     camera: Handle<Camera>,
     retrieving: Mutex<()>,
 }
+
+// SAFETY: pylon says of nearly every method of `CInstantCamera` that it "is
+// synchronized using the lock provided by GetLock()", and that access to
+// parameters "can be protected using the lock provided by GetLock()". The shim
+// holds this lock in every function that takes a camera or one of its nodes. Of
+// `RetrieveResult()`, pylon says that it is synchronized "while not waiting", and
+// requires that no other thread waits for a result. `retrieving` sees to that. The
+// camera is destroyed only when nothing borrows the handle.
+unsafe impl Sync for CameraHandle {}
 
 impl From<Handle<Camera>> for CameraHandle {
     fn from(camera: Handle<Camera>) -> Self {

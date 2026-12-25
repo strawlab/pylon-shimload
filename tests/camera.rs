@@ -186,6 +186,68 @@ fn grab_count_must_not_be_zero() -> PylonResult<()> {
     Ok(())
 }
 
+/// No other thread has to wait while one waits for an image.
+#[test]
+#[ignore = "needs a shim and a camera"]
+fn camera_can_be_shared_between_threads() -> PylonResult<()> {
+    const TIMEOUT_MS: u32 = 10_000;
+    let camera = open_camera()?;
+    let nodes = camera.node_map()?;
+    nodes.enum_node("TriggerMode")?.set_value("On")?;
+    nodes.enum_node("TriggerSource")?.set_value("Software")?;
+    camera.start_grabbing(&GrabOptions::default())?;
+
+    let retrieve = || -> PylonResult<bool> {
+        let mut result = GrabResult::new()?;
+        loop {
+            // The probing below can be in the way for a moment.
+            match camera.retrieve_result(TIMEOUT_MS, &mut result, TimeoutHandling::ThrowException) {
+                Err(PylonError::RetrieveInProgress) => std::thread::yield_now(),
+                other => return other,
+            }
+        }
+    };
+    let start = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        for i in 0..2 {
+            let waiting = scope.spawn(retrieve);
+            // Until this is refused, the other thread does not wait yet.
+            let mut result = GrabResult::new()?;
+            while !matches!(
+                camera.retrieve_result(0, &mut result, TimeoutHandling::Return),
+                Err(PylonError::RetrieveInProgress)
+            ) {
+                std::thread::yield_now();
+            }
+
+            std::thread::scope(|scope| {
+                for _ in 0..3 {
+                    scope.spawn(|| -> PylonResult<()> {
+                        let exposure = camera.node_map()?.float_node("ExposureTimeAbs")?;
+                        for _ in 0..100 {
+                            exposure.set_value(exposure.min()?)?;
+                            camera.device_info()?.model_name()?;
+                        }
+                        Ok(())
+                    });
+                }
+            });
+            assert!(!waiting.is_finished());
+
+            // The first time an image ends the wait, the second time the stop.
+            if i == 0 {
+                nodes.command_node("TriggerSoftware")?.execute(true)?;
+                assert!(waiting.join().unwrap()?);
+            } else {
+                camera.stop_grabbing()?;
+                assert!(!waiting.join().unwrap()?);
+            }
+        }
+        assert!(start.elapsed().as_millis() < TIMEOUT_MS.into());
+        Ok(())
+    })
+}
+
 /// The chunk data of a grab result has no such node with an emulated camera.
 #[test]
 #[ignore = "needs a shim and a camera"]

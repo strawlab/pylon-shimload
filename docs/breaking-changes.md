@@ -47,31 +47,9 @@ The changes that wait for a breaking release are collected below, so that those
 of one kind are made together. A breaking release of the crate need not wait for
 the next ABI version. When an item is done, remove it from this file.
 
-## Crate 0.2
+## Breaking changes
 
-This release needs shim ABI 2.
-
-### Say which types can be shared between threads
-
-What may be sent to another thread is decided by the `unsafe impl Send` lines
-in `src/ffi.rs` and a comment. Write the contract down for each public type,
-with the sentence in pylon's headers that it rests on, and check it with
-compile-time assertions: `InstantCamera` is `Send`, a node is not, and so on.
-
-Then decide whether `InstantCamera` should be `Sync`. pylon documents the
-methods of `CInstantCamera` as synchronized by the camera's own lock, and
-`RetrieveResult()` as holding that lock only "while not waiting". As
-`InstantCamera` is not `Sync`, a program with one thread that grabs and one
-that sets parameters puts the camera in a `Mutex`, and holds the mutex during
-`retrieve_result()`. Setting a parameter then waits until the next frame
-arrives, or until the timeout if none does. A camera that is `Sync` needs no
-mutex.
-
-Two things to check first. Two threads could then use the same node map at the
-same time, each through its own `NodeMap`, so the lock of the GenApi node map
-must be enough for that. And the `RefCell` fields of the `stream` feature are
-in the way, which the next item removes. Adding `Sync` is not a breaking
-change by itself.
+None are waiting at the moment.
 
 ## Not breaking, but related
 
