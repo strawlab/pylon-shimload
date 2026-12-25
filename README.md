@@ -68,12 +68,39 @@ Examples included in this repository:
 
 - `show-version`: print the crate and loaded Pylon version
 - `grab`: grab images synchronously
+- `grab-by-ip`: grab images from a GigE camera with a given IP address, over a slow
+  network
 - `async-grab`: grab images as a tokio stream
 - `show-properties`: list device properties
 - `show-pixel-formats`: inspect available pixel formats
 - `feature-persistence`: save and restore node-map settings
 - `chunk-data`: inspect chunk data from acquired images
 - `reset-all-devices`: execute a reset command on discovered devices
+
+## GigE cameras in other networks
+
+`enumerate_devices()` and `create_first_device()` find GigE cameras with a
+broadcast, which stays in the local network. For a camera behind a router or in a
+VPN, give its IP address to `create_device_by_ip()`. To try it:
+
+```bash
+cargo run --example grab-by-ip -- 192.168.1.2
+```
+
+This needs a route to the camera and one back, so set the gateway of the camera.
+It also needs a shim that was built for version 0.1.3 of this crate or later, and a
+recent pylon: with 26.11 it works, with 7.3 the camera is found but no images come.
+
+Such a network is often slower than the camera, and cannot take packets as large
+as in a local network. The example shows which settings help. More arguments give
+the number of images and the rate in Mbit/s:
+
+```bash
+cargo run --example grab-by-ip -- 192.168.1.2 10 20
+```
+
+A camera has a lowest rate; an a2A1920-51gcBAS does not go below 15 Mbit/s. If the
+network is slower than that, make the image smaller.
 
 ## async stream with tokio
 

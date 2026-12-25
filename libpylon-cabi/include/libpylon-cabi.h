@@ -377,6 +377,16 @@ const pylon_shim_api *pylon_shim_get_api(void);
  * added do not have it. Loaders must treat it as optional. */
 const char *pylon_cabi_build_info(void);
 
+/* Creates a camera object for the GigE camera with this address, for example
+ * "192.168.1.2". The camera is asked directly and not by a broadcast, so it can
+ * be in another network, if there is a route to it. Caller frees with
+ * instant_camera_destroy().
+ *
+ * Like pylon_cabi_build_info(), this is exported by itself and is not in the API
+ * table, because it was added within ABI version 1. Shims built before it do not
+ * have it. */
+const char *pylon_cabi_create_device_by_ip(const char *ip, void **out_camera);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

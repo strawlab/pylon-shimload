@@ -445,6 +445,43 @@ pub fn create_device(device_info: &DeviceInfo) -> PylonResult<InstantCamera> {
     Ok(InstantCamera::new(runtime, handle))
 }
 
+/// Creates a camera handle for the GigE camera with this IP address.
+///
+/// The camera is asked directly. [`enumerate_devices`] and the functions that
+/// use its result find only the cameras that answer a broadcast, which are those
+/// in the local networks of this computer. This function also finds one behind a
+/// router or in a VPN.
+///
+/// The computer needs a route to the camera, and the camera one back: set its
+/// gateway. Firewalls must let the images through, which the camera sends by UDP
+/// to a port that pylon chooses.
+///
+/// This needs a recent pylon. With 26.11 it works; with 7.3 the camera is found but no
+/// images come.
+///
+/// This takes one to two seconds, also if there is no camera.
+///
+/// # Errors
+///
+/// Returns an error if no camera answers, and
+/// [`ShimError::SymbolLoadFailed`] if the shim was built before version 0.1.3 of
+/// this crate.
+///
+/// # Example
+///
+/// ```no_run
+/// # fn main() -> pylon_shimload::PylonResult<()> {
+/// let camera = pylon_shimload::create_device_by_ip([192, 168, 1, 2].into())?;
+/// camera.open()?;
+/// # Ok(())
+/// # }
+/// ```
+pub fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<InstantCamera> {
+    let runtime = runtime_impl::acquire_runtime()?;
+    let handle = ffi::create_device_by_ip(ip)?;
+    Ok(InstantCamera::new(runtime, handle))
+}
+
 // -------------------------------------------------------------------------
 // InstantCamera
 // -------------------------------------------------------------------------

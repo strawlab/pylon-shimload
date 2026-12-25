@@ -1180,4 +1180,17 @@ const char *pylon_cabi_build_info(void)
     return k_pylon_cabi_build_info.text;
 }
 
+const char *pylon_cabi_create_device_by_ip(const char *ip, void **out_camera)
+{
+    SHIM_TRY
+    /* Without the device class, pylon would look for the address among the
+     * cameras that answer a broadcast. */
+    Pylon::CDeviceInfo info;
+    info.SetDeviceClass(Pylon::BaslerGigEDeviceClass).SetIpAddress(ip);
+    *out_camera = new Pylon::CInstantCamera(
+        Pylon::CTlFactory::GetInstance().CreateDevice(info));
+    return nullptr;
+    SHIM_CATCH
+}
+
 } /* extern "C" */

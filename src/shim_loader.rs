@@ -214,12 +214,17 @@ pub(crate) struct ShimApi {
     pub wait_object_wait: unsafe extern "C" fn(*const ffi::WaitObject, u64, *mut c_int) -> CError,
 }
 
+pub(crate) type CreateDeviceByIp =
+    unsafe extern "C" fn(*const c_char, *mut *mut ffi::Camera) -> CError;
+
 pub(crate) struct Shim {
     api: &'static ShimApi,
     /// The path or library name the shim was loaded with.
     pub(crate) path: OsString,
     /// The shim's build-info string, if the shim has one.
     pub(crate) build_info: Option<String>,
+    /// Not in the API table, and missing in shims built before crate 0.1.3.
+    pub(crate) create_device_by_ip: Option<CreateDeviceByIp>,
     _lib: libloading::Library, // kept alive for the lifetime of all fn pointers
 }
 
@@ -356,11 +361,16 @@ fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
     let api = unsafe { check_api_table(api_ptr, path_ref) }.map_err(PylonError::ShimError)?;
 
     let build_info = read_build_info(&lib);
+    // SAFETY: the type is that of the declaration in the shim's header.
+    let create_device_by_ip = unsafe { lib.get("pylon_cabi_create_device_by_ip") }
+        .ok()
+        .map(|symbol: libloading::Symbol<CreateDeviceByIp>| *symbol);
 
     Ok(Shim {
         api,
         path,
         build_info,
+        create_device_by_ip,
         _lib: lib,
     })
 }

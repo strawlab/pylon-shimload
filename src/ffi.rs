@@ -29,14 +29,14 @@
 //! the parameter unusable when the node map is gone. Giving the parameter a
 //! lifetime changes the public API, see `docs/breaking-changes.md`.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::marker::{PhantomData, PhantomPinned};
 use std::ops::Deref;
 use std::panic::Location;
 use std::ptr::{NonNull, null, null_mut};
 
 use crate::shim_loader::shim;
-use crate::{PylonError, PylonResult};
+use crate::{PylonError, PylonResult, ShimError};
 
 /// What most shim functions return: null, or an error message to be freed.
 pub(crate) type CError = *const c_char;
@@ -337,6 +337,26 @@ pub(crate) fn create<T: Owned>(
     unsafe {
         check(op.name, (op.func)(&mut out))?;
         Ok(Handle(not_null(op.name, out)?))
+    }
+}
+
+#[track_caller]
+pub(crate) fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<Handle<Camera>> {
+    let symbol = "pylon_cabi_create_device_by_ip";
+    let Some(func) = shim().create_device_by_ip else {
+        return Err(PylonError::ShimError(ShimError::SymbolLoadFailed {
+            path: shim().path.clone(),
+            symbol: symbol.to_string(),
+            err_str: "this shim is too old to create a camera by its IP address".to_string(),
+        }));
+    };
+    let ip = CString::new(ip.to_string()).expect("an address has no NUL");
+    let mut out = null_mut();
+    // SAFETY: `ip` is a string and `out` can be written to. On success, `out` is
+    // an object that is ours to destroy.
+    unsafe {
+        check(symbol, func(ip.as_ptr(), &mut out))?;
+        Ok(Handle(not_null(symbol, out)?))
     }
 }
 

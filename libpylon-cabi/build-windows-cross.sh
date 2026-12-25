@@ -62,4 +62,5 @@ $LLD_LINK /nologo /dll /Brepro /opt:ref /opt:icf \
     /export:pylon_cabi_get_api \
     /export:pylon_shim_get_api \
     /export:pylon_cabi_build_info \
+    /export:pylon_cabi_create_device_by_ip \
     "$OBJ"
