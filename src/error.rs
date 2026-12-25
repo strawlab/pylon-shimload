@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::EXPECTED_CABI_VERSION;
+use crate::shim_api::Status;
 
 /// Convenient result type used throughout the crate.
 pub type PylonResult<T> = Result<T, PylonError>;
@@ -21,6 +22,8 @@ pub enum PylonError {
     ShimCallFailed {
         /// Logical shim operation name.
         op: &'static str,
+        /// What kind of error it was.
+        kind: ErrorKind,
         /// Error message returned by the shim.
         err_str: String,
     },
@@ -44,17 +47,74 @@ pub enum PylonError {
     ShimError(ShimError),
     /// An error of the operating system.
     Io(Arc<std::io::Error>),
-    /// A parameter node was used after the node map it belongs to was
-    /// destroyed: its camera was dropped, or its grab result was dropped or
-    /// used for another image. See [`NodeMap`](crate::NodeMap).
-    StaleNode,
+    /// Another thread is in [`retrieve_result`](crate::InstantCamera::retrieve_result)
+    /// for the same camera. pylon allows only one at a time.
+    RetrieveInProgress,
+}
+
+impl PylonError {
+    /// Returns the kind of an error that was reported by the shim, and `None`
+    /// for every other error.
+    ///
+    /// ```no_run
+    /// use pylon_shimload::{ErrorKind, GrabResult, InstantCamera, PylonResult, TimeoutHandling};
+    ///
+    /// /// Waits for a frame. Returns `false` if none came in time.
+    /// fn wait(camera: &InstantCamera, result: &mut GrabResult) -> PylonResult<bool> {
+    ///     match camera.retrieve_result(500, result, TimeoutHandling::ThrowException) {
+    ///         Err(err) if err.kind() == Some(ErrorKind::Timeout) => Ok(false),
+    ///         other => other,
+    ///     }
+    /// }
+    /// ```
+    pub fn kind(&self) -> Option<ErrorKind> {
+        match self {
+            PylonError::ShimCallFailed { kind, .. } => Some(*kind),
+            _ => None,
+        }
+    }
+}
+
+/// What kind of error a call into pylon failed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// The memory is exhausted.
+    OutOfMemory,
+    /// pylon refused an argument.
+    InvalidArgument,
+    /// The value is not in the range of the node.
+    OutOfRange,
+    /// The node is not readable or not writable at the moment.
+    AccessDenied,
+    /// The time to wait is over.
+    Timeout,
+    /// There is no node or property of this name, or the node has another type.
+    NotFound,
+    /// None of the others.
+    Other,
+}
+
+impl ErrorKind {
+    /// Converts a `PYLON_SHIM_*` code of the shim.
+    pub(crate) fn from_status(status: Status) -> Self {
+        match status {
+            2 => ErrorKind::OutOfMemory,
+            3 => ErrorKind::InvalidArgument,
+            4 => ErrorKind::OutOfRange,
+            5 => ErrorKind::AccessDenied,
+            6 => ErrorKind::Timeout,
+            7 => ErrorKind::NotFound,
+            _ => ErrorKind::Other,
+        }
+    }
 }
 
 impl fmt::Display for PylonError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             PylonError::Msg(msg) => f.write_str(msg),
-            PylonError::ShimCallFailed { op, err_str } => write!(f, "{op} failed: {err_str}"),
+            PylonError::ShimCallFailed { op, err_str, .. } => write!(f, "{op} failed: {err_str}"),
             PylonError::InvalidShimOutput { op, detail } => {
                 write!(f, "{op} returned an invalid result: {detail}")
             }
@@ -65,10 +125,9 @@ impl fmt::Display for PylonError {
             ),
             PylonError::ShimError(err) => err.fmt(f),
             PylonError::Io(err) => err.fmt(f),
-            PylonError::StaleNode => f.write_str(
-                "this node can no longer be used, because its camera was dropped, or its grab \
-                 result was dropped or used for another image",
-            ),
+            PylonError::RetrieveInProgress => {
+                f.write_str("another thread is already retrieving a result from this camera")
+            }
         }
     }
 }
@@ -129,6 +188,15 @@ pub enum ShimError {
         /// The shim's description of its own build, if it has one.
         build_info: Option<String>,
     },
+    /// The shim lacks a function. It is an older shim of the same ABI version,
+    /// or the function does not exist on this platform.
+    #[non_exhaustive]
+    MissingFunction {
+        /// The shim library path.
+        path: OsString,
+        /// The name of the function.
+        function: &'static str,
+    },
     /// The shim ABI version does not match this crate.
     #[non_exhaustive]
     IncompatibleAbiVersion {
@@ -156,6 +224,10 @@ impl fmt::Display for ShimError {
             }
             ShimError::NullApi { path } => {
                 write!(f, "the shim library {path:?} returned no API table")?;
+                &None
+            }
+            ShimError::MissingFunction { path, function } => {
+                write!(f, "the shim library {path:?} has no function {function}")?;
                 &None
             }
             ShimError::ApiTableTooSmall {

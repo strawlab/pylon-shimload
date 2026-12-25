@@ -1,26 +1,31 @@
-/* Plain-C implementation of the pylon-cxx shim interface.
+/* Implementation of the pylon shim library. The interface and its rules are
+ * described in libpylon-cabi.h.
  *
  * Compiled once by the maintainer (or locally by anyone with the pylon SDK)
- * into a shared library.  Downstream users load it at runtime via libloading.
- *
- * Error convention: all fallible functions return NULL on success, or a
- * malloc-allocated NUL-terminated error string on failure.
+ * into a shared library. Downstream users load it at runtime.
  */
 #if !defined(_WIN32)
-#include <unistd.h>
+#include <errno.h>
 #include <fcntl.h>
 #endif
 
 #include <stdlib.h>
 #include <string.h>
+#include <exception>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
-#include <exception>
-#include <sstream>
 
 #include "pylon/PylonIncludes.h"
 #include "pylon/PylonVersionNumber.h"
+
+/* The library is built so that only what is marked with this is exported. */
+#if defined(_WIN32)
+#define PYLON_SHIM_EXPORT __declspec(dllexport)
+#else
+#define PYLON_SHIM_EXPORT __attribute__((visibility("default")))
+#endif
 #include "libpylon-cabi.h"
 
 /* -------------------------------------------------------------------------
@@ -186,1011 +191,700 @@ constexpr BuildInfo k_pylon_cabi_build_info = make_build_info();
 } // namespace
 
 /* -------------------------------------------------------------------------
- * Internal helpers
+ * The objects that are given out
  * ---------------------------------------------------------------------- */
 
-static char *make_error(const char *msg)
+struct pylon_camera : Pylon::CInstantCamera {
+    using Pylon::CInstantCamera::CInstantCamera;
+    /* This is protected in pylon, and meant for classes that extend it. */
+    using Pylon::CInstantCamera::GetLock;
+};
+
+struct pylon_device_info {
+    Pylon::CDeviceInfo info;
+};
+
+struct pylon_grab_result {
+    Pylon::CGrabResultPtr ptr;
+};
+
+struct pylon_wait_object {
+    Pylon::WaitObject object;
+};
+
+/* -------------------------------------------------------------------------
+ * Errors
+ * ---------------------------------------------------------------------- */
+
+namespace {
+
+/* An error that is found by the shim and not by pylon. */
+struct ShimError {
+    int32_t status;
+    std::string message;
+};
+
+int32_t fail(char **error, int32_t status, const char *message) noexcept
 {
-    return strdup(msg);
+    *error = strdup(message);
+    return status;
 }
 
-#define SHIM_TRY try {
-#define SHIM_CATCH \
-    } catch (const Pylon::GenericException &e) { \
-        return make_error(e.what()); \
-    } catch (const std::exception &e) { \
-        return make_error(e.what()); \
-    } catch (...) { \
-        return make_error("unknown C++ exception"); \
+/* Runs `body`, and turns an exception into a status and a message. Every
+ * function in the table that can fail does its work in here. */
+template <typename Body>
+int32_t guarded(char **error, Body &&body) noexcept
+{
+    try {
+        body();
+        return PYLON_SHIM_OK;
+    } catch (const ShimError &e) {
+        return fail(error, e.status, e.message.c_str());
+    } catch (const GenICam::BadAllocException &e) {
+        return fail(error, PYLON_SHIM_OUT_OF_MEMORY, e.what());
+    } catch (const GenICam::InvalidArgumentException &e) {
+        return fail(error, PYLON_SHIM_INVALID_ARGUMENT, e.what());
+    } catch (const GenICam::OutOfRangeException &e) {
+        return fail(error, PYLON_SHIM_OUT_OF_RANGE, e.what());
+    } catch (const GenICam::AccessException &e) {
+        return fail(error, PYLON_SHIM_ACCESS_DENIED, e.what());
+    } catch (const GenICam::TimeoutException &e) {
+        return fail(error, PYLON_SHIM_TIMEOUT, e.what());
+    } catch (const GenICam::GenericException &e) {
+        return fail(error, PYLON_SHIM_ERROR, e.what());
+    } catch (const std::bad_alloc &e) {
+        return fail(error, PYLON_SHIM_OUT_OF_MEMORY, e.what());
+    } catch (const std::exception &e) {
+        return fail(error, PYLON_SHIM_ERROR, e.what());
+    } catch (...) {
+        return fail(error, PYLON_SHIM_ERROR, "unknown C++ exception");
     }
-
-// The pylon API is not const-correct: GetNodeMap(), GetValue(), CGrabResultPtr::operator*(),
-// etc. are non-const member functions. The C interface still advertises `const void*` for
-// caller-side read-only intent, but internally these helpers strip const so the underlying
-// pylon methods are callable.
-static Pylon::CInstantCamera *cam_of(void *p)
-{
-    return static_cast<Pylon::CInstantCamera *>(p);
-}
-static Pylon::CInstantCamera *cam_of(const void *p)
-{
-    return static_cast<Pylon::CInstantCamera *>(const_cast<void *>(p));
-}
-static Pylon::CGrabResultPtr *grab_of(void *p)
-{
-    return static_cast<Pylon::CGrabResultPtr *>(p);
-}
-static Pylon::CGrabResultPtr *grab_of(const void *p)
-{
-    return static_cast<Pylon::CGrabResultPtr *>(const_cast<void *>(p));
-}
-static Pylon::CDeviceInfo *devinfo_of(void *p)
-{
-    return static_cast<Pylon::CDeviceInfo *>(p);
-}
-static Pylon::CDeviceInfo *devinfo_of(const void *p)
-{
-    return static_cast<Pylon::CDeviceInfo *>(const_cast<void *>(p));
-}
-static GenApi::INodeMap *nodemap_of(void *p)
-{
-    return static_cast<GenApi::INodeMap *>(p);
-}
-static GenApi::INodeMap *nodemap_of(const void *p)
-{
-    return static_cast<GenApi::INodeMap *>(const_cast<void *>(p));
 }
 
-static Pylon::EGrabStrategy convert_grab_strategy(int s)
+/* The same for the functions that cannot report an error. */
+template <typename Body>
+void unreported(Body &&body) noexcept
 {
-    switch (s) {
-    case 0: return Pylon::GrabStrategy_OneByOne;
-    case 1: return Pylon::GrabStrategy_LatestImageOnly;
-    case 2: return Pylon::GrabStrategy_LatestImages;
-    case 3: return Pylon::GrabStrategy_UpcomingImage;
-    default: throw std::invalid_argument("unknown grab strategy");
+    try {
+        body();
+    } catch (...) {
     }
 }
+
+/* -------------------------------------------------------------------------
+ * Access to the objects
+ * ---------------------------------------------------------------------- */
+
+/* Calls body(camera) without the camera's lock.
+ *
+ * pylon's methods are not const-correct, for example GetNodeMap(). The `const`
+ * in the interface of the shim only tells the caller what a function does. */
+template <typename Body>
+int32_t with_unlocked_camera(const pylon_camera *camera, char **error, Body &&body) noexcept
+{
+    return guarded(error, [&] { body(*const_cast<pylon_camera *>(camera)); });
+}
+
+/* Calls body(camera) while holding the camera's lock.
+ *
+ * pylon takes this lock, which is recursive, in the methods of the camera, but
+ * not for access to its nodes. Its documentation of IsCameraDeviceRemoved()
+ * says to protect the node maps with this lock against the end of the device. */
+template <typename Body>
+int32_t with_camera(const pylon_camera *camera, char **error, Body &&body) noexcept
+{
+    return with_unlocked_camera(camera, error, [&](pylon_camera &c) {
+        Pylon::AutoLock lock(c.GetLock());
+        body(c);
+    });
+}
+
+/* Calls body(data) with the data of a grab result. */
+template <typename Body>
+int32_t with_result(const pylon_grab_result *result, char **error, Body &&body) noexcept
+{
+    return guarded(error, [&] {
+        if (!result->ptr.IsValid()) {
+            throw ShimError{PYLON_SHIM_ERROR, "the grab result is empty"};
+        }
+        body(*result->ptr.operator->());
+    });
+}
+
+GenApi::INodeMap &node_map_of(pylon_camera &camera, int32_t which)
+{
+    switch (which) {
+    case PYLON_NODE_MAP_DEVICE: return camera.GetNodeMap();
+    case PYLON_NODE_MAP_TRANSPORT_LAYER: return camera.GetTLNodeMap();
+    case PYLON_NODE_MAP_STREAM_GRABBER: return camera.GetStreamGrabberNodeMap();
+    case PYLON_NODE_MAP_EVENT_GRABBER: return camera.GetEventGrabberNodeMap();
+    case PYLON_NODE_MAP_INSTANT_CAMERA: return camera.GetInstantCameraNodeMap();
+    default: throw ShimError{PYLON_SHIM_INVALID_ARGUMENT, "unknown node map"};
+    }
+}
+
+/* Calls body(node_map). */
+template <typename Body>
+int32_t with_node_map(const pylon_node_map *map, char **error, Body &&body) noexcept
+{
+    if (map->grab_result) {
+        return with_result(map->grab_result, error, [&](Pylon::CGrabResultData &data) {
+            body(data.GetChunkDataNodeMap());
+        });
+    }
+    return with_camera(map->camera, error, [&](pylon_camera &camera) {
+        body(node_map_of(camera, map->which));
+    });
+}
+
+/* Calls body(node) with a node, which must have the type for `Parameter`. */
+template <typename Parameter, typename Body>
+int32_t with_node(const pylon_node_map *map, const char *name, size_t name_len, char **error,
+                  Body &&body) noexcept
+{
+    return with_node_map(map, error, [&](GenApi::INodeMap &nodes) {
+        Parameter node(nodes, Pylon::String_t(name, name_len));
+        if (!node.IsValid()) {
+            throw ShimError{PYLON_SHIM_NOT_FOUND, "there is no node \"" +
+                                                      std::string(name, name_len) +
+                                                      "\" of the requested type"};
+        }
+        body(node);
+    });
+}
+
+template <typename Parameter>
+int32_t node_access(GenApi::INodeMap &nodes, const Pylon::String_t &name)
+{
+    Parameter node(nodes, name);
+    if (!node.IsValid()) {
+        return 0;
+    }
+    return (node.IsReadable() ? PYLON_NODE_READABLE : 0) |
+           (node.IsWritable() ? PYLON_NODE_WRITABLE : 0);
+}
+
+/* -------------------------------------------------------------------------
+ * Values that are given out
+ * ---------------------------------------------------------------------- */
+
+char *copy_string(const char *s)
+{
+    char *copy = strdup(s);
+    if (!copy) {
+        throw std::bad_alloc();
+    }
+    return copy;
+}
+
+/* An array for the caller to free. Not null, also if `len` is 0. */
+template <typename T>
+T *new_array(size_t len)
+{
+    void *array = calloc(len ? len : 1, sizeof(T));
+    if (!array) {
+        throw std::bad_alloc();
+    }
+    return static_cast<T *>(array);
+}
+
+Pylon::EGrabStrategy grab_strategy_of(int32_t strategy)
+{
+    switch (strategy) {
+    case PYLON_GRAB_ONE_BY_ONE: return Pylon::GrabStrategy_OneByOne;
+    case PYLON_GRAB_LATEST_IMAGE_ONLY: return Pylon::GrabStrategy_LatestImageOnly;
+    case PYLON_GRAB_LATEST_IMAGES: return Pylon::GrabStrategy_LatestImages;
+    case PYLON_GRAB_UPCOMING_IMAGE: return Pylon::GrabStrategy_UpcomingImage;
+    default: throw ShimError{PYLON_SHIM_INVALID_ARGUMENT, "unknown grab strategy"};
+    }
+}
+
+} // namespace
+
+/* -------------------------------------------------------------------------
+ * The functions of the table. They are described in the header.
+ * ---------------------------------------------------------------------- */
 
 extern "C" {
 
-/* -------------------------------------------------------------------------
- * Memory management
- * ---------------------------------------------------------------------- */
+/* --- memory --- */
 
-void pylon_cxx_free_str(char *s)
+static void free_string(char *s)
 {
     free(s);
 }
 
-void pylon_cxx_free_ptr(void *p)
+static void free_strings(char **strings, size_t len)
 {
-    free(p);
-}
-
-/* -------------------------------------------------------------------------
- * Pylon lifecycle
- * ---------------------------------------------------------------------- */
-
-void pylon_initialize(void)
-{
-    Pylon::PylonInitialize();
-}
-
-void pylon_terminate(int shutdown_logging)
-{
-    Pylon::PylonTerminate(shutdown_logging != 0);
-}
-
-void pylon_get_version(uint32_t *major, uint32_t *minor,
-                       uint32_t *subminor, uint32_t *build)
-{
-    Pylon::GetPylonVersion(major, minor, subminor, build);
-}
-
-/* -------------------------------------------------------------------------
- * TlFactory
- * ---------------------------------------------------------------------- */
-
-const char *tl_factory_create_first_device(void **out_camera)
-{
-    SHIM_TRY
-    *out_camera = new Pylon::CInstantCamera(
-        Pylon::CTlFactory::GetInstance().CreateFirstDevice());
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *tl_factory_create_device(const void *device_info,
-                                     void **out_camera)
-{
-    SHIM_TRY
-    *out_camera = new Pylon::CInstantCamera(
-        Pylon::CTlFactory::GetInstance().CreateDevice(*devinfo_of(device_info)));
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *tl_factory_enumerate_devices(void ***out_infos, size_t *out_len)
-{
-    SHIM_TRY
-    Pylon::DeviceInfoList_t devices;
-    Pylon::CTlFactory::GetInstance().EnumerateDevices(devices);
-    size_t n = devices.size();
-    void **arr = (void **)malloc(n * sizeof(void *));
-    for (size_t i = 0; i < n; i++) {
-        arr[i] = new Pylon::CDeviceInfo(devices[i]);
+    for (size_t i = 0; i < len; i++) {
+        free(strings[i]);
     }
-    *out_infos = arr;
-    *out_len = n;
-    return nullptr;
-    SHIM_CATCH
+    free(strings);
 }
 
-/* -------------------------------------------------------------------------
- * CInstantCamera
- * ---------------------------------------------------------------------- */
-
-void instant_camera_destroy(void *camera)
+static void free_device_list(pylon_device_info **list)
 {
-    delete cam_of(camera);
+    free(list);
 }
 
-const char *instant_camera_get_device_info(const void *camera,
-                                           void **out_device_info)
+static void give_strings(const Pylon::StringList_t &strings, char ***out, size_t *out_len)
 {
-    SHIM_TRY
-    *out_device_info = new Pylon::CDeviceInfo(cam_of(camera)->GetDeviceInfo());
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_open(void *camera)
-{
-    SHIM_TRY
-    cam_of(camera)->Open();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_is_open(const void *camera, int *out)
-{
-    SHIM_TRY
-    *out = cam_of(camera)->IsOpen() ? 1 : 0;
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_close(void *camera)
-{
-    SHIM_TRY
-    cam_of(camera)->Close();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_start_grabbing(void *camera)
-{
-    SHIM_TRY
-    cam_of(camera)->StartGrabbing();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_stop_grabbing(void *camera)
-{
-    SHIM_TRY
-    cam_of(camera)->StopGrabbing();
-    return nullptr;
-    SHIM_CATCH
-}
-
-int instant_camera_is_grabbing(const void *camera)
-{
-    return cam_of(camera)->IsGrabbing() ? 1 : 0;
-}
-
-const char *instant_camera_start_grabbing_with_strategy(void *camera,
-                                                         int grab_strategy)
-{
-    SHIM_TRY
-    cam_of(camera)->StartGrabbing(convert_grab_strategy(grab_strategy));
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_start_grabbing_with_count(void *camera,
-                                                      uint32_t count)
-{
-    SHIM_TRY
-    cam_of(camera)->StartGrabbing((size_t)count);
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_start_grabbing_with_count_and_strategy(
-    void *camera, uint32_t count, int grab_strategy)
-{
-    SHIM_TRY
-    cam_of(camera)->StartGrabbing((size_t)count,
-                                  convert_grab_strategy(grab_strategy));
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_retrieve_result(void *camera,
-                                           uint32_t timeout_ms,
-                                           void *grab_result,
-                                           int timeout_handling,
-                                           int *out_grabbed)
-{
-    SHIM_TRY
-    Pylon::ETimeoutHandling eth = (timeout_handling == 0)
-        ? Pylon::TimeoutHandling_Return
-        : Pylon::TimeoutHandling_ThrowException;
-    bool grabbed = cam_of(camera)->RetrieveResult(
-        timeout_ms, *grab_of(grab_result), eth);
-    *out_grabbed = grabbed ? 1 : 0;
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_get_node_map(const void *camera,
-                                        const void **out_node_map)
-{
-    SHIM_TRY
-    *out_node_map = &cam_of(const_cast<void*>(camera))->GetNodeMap();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_get_tl_node_map(const void *camera,
-                                           const void **out_node_map)
-{
-    SHIM_TRY
-    *out_node_map = &cam_of(const_cast<void*>(camera))->GetTLNodeMap();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_get_stream_grabber_node_map(
-    const void *camera, const void **out_node_map)
-{
-    SHIM_TRY
-    *out_node_map = &cam_of(const_cast<void*>(camera))->GetStreamGrabberNodeMap();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_get_event_grabber_node_map(
-    const void *camera, const void **out_node_map)
-{
-    SHIM_TRY
-    *out_node_map = &cam_of(const_cast<void*>(camera))->GetEventGrabberNodeMap();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *instant_camera_get_instant_camera_node_map(
-    const void *camera, const void **out_node_map)
-{
-    SHIM_TRY
-    *out_node_map = &cam_of(const_cast<void*>(camera))->GetInstantCameraNodeMap();
-    return nullptr;
-    SHIM_CATCH
-}
-
-#if !defined(_WIN32)
-const char *instant_camera_wait_object_fd(const void *camera, int *out_fd)
-{
-    SHIM_TRY
-    *out_fd = cam_of(const_cast<void*>(camera))->GetGrabResultWaitObject().GetFd();
-    return nullptr;
-    SHIM_CATCH
-}
-#endif
-
-#if defined(_WIN32)
-const char *instant_camera_wait_object(const void *camera,
-                                       void **out_wait_object)
-{
-    SHIM_TRY
-    *out_wait_object = new Pylon::WaitObject(
-        cam_of(camera)->GetGrabResultWaitObject());
-    return nullptr;
-    SHIM_CATCH
-}
-#endif
-
-/* -------------------------------------------------------------------------
- * NodeMap operations
- * ---------------------------------------------------------------------- */
-
-const char *node_map_load(const void *node_map, const char *filename,
-                          size_t filename_len, int validate)
-{
-    SHIM_TRY
-    std::string fn(filename, filename_len);
-    Pylon::CFeaturePersistence::Load(
-        fn.c_str(),
-        const_cast<GenApi::INodeMap *>(nodemap_of(node_map)),
-        validate != 0);
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *node_map_save(const void *node_map, const char *filename,
-                          size_t filename_len)
-{
-    SHIM_TRY
-    std::string fn(filename, filename_len);
-    Pylon::CFeaturePersistence::Save(
-        fn.c_str(),
-        const_cast<GenApi::INodeMap *>(nodemap_of(node_map)));
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *node_map_load_from_string(const void *node_map,
-                                      const char *features,
-                                      size_t features_len, int validate)
-{
-    SHIM_TRY
-    std::string feats(features, features_len);
-    Pylon::CFeaturePersistence::LoadFromString(
-        feats.c_str(),
-        const_cast<GenApi::INodeMap *>(nodemap_of(node_map)),
-        validate != 0);
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *node_map_save_to_string(const void *node_map, char **out_str)
-{
-    SHIM_TRY
-    Pylon::String_t result;
-    Pylon::CFeaturePersistence::SaveToString(
-        result,
-        const_cast<GenApi::INodeMap *>(nodemap_of(node_map)));
-    *out_str = strdup(result.c_str());
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *node_map_get_boolean_parameter(const void *node_map,
-                                           const char *name, size_t name_len,
-                                           void **out)
-{
-    SHIM_TRY
-    GenApi::INodeMap &nm = *const_cast<GenApi::INodeMap *>(nodemap_of(node_map));
-    Pylon::String_t n(name, name_len);
-    *out = new Pylon::CBooleanParameter(nm, n);
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *node_map_get_integer_parameter(const void *node_map,
-                                           const char *name, size_t name_len,
-                                           void **out)
-{
-    SHIM_TRY
-    GenApi::INodeMap &nm = *const_cast<GenApi::INodeMap *>(nodemap_of(node_map));
-    Pylon::String_t n(name, name_len);
-    *out = new Pylon::CIntegerParameter(nm, n);
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *node_map_get_float_parameter(const void *node_map,
-                                         const char *name, size_t name_len,
-                                         void **out)
-{
-    SHIM_TRY
-    GenApi::INodeMap &nm = *const_cast<GenApi::INodeMap *>(nodemap_of(node_map));
-    Pylon::String_t n(name, name_len);
-    *out = new Pylon::CFloatParameter(nm, n);
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *node_map_get_enum_parameter(const void *node_map,
-                                        const char *name, size_t name_len,
-                                        void **out)
-{
-    SHIM_TRY
-    GenApi::INodeMap &nm = *const_cast<GenApi::INodeMap *>(nodemap_of(node_map));
-    Pylon::String_t n(name, name_len);
-    *out = new Pylon::CEnumParameter(nm, n);
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *node_map_get_command_parameter(const void *node_map,
-                                           const char *name, size_t name_len,
-                                           void **out)
-{
-    SHIM_TRY
-    GenApi::INodeMap &nm = *const_cast<GenApi::INodeMap *>(nodemap_of(node_map));
-    Pylon::String_t n(name, name_len);
-    *out = new Pylon::CCommandParameter(nm, n);
-    return nullptr;
-    SHIM_CATCH
-}
-
-/* -------------------------------------------------------------------------
- * CBooleanParameter
- * ---------------------------------------------------------------------- */
-
-void boolean_parameter_destroy(void *p)
-{
-    delete static_cast<Pylon::CBooleanParameter *>(p);
-}
-
-const char *boolean_node_get_value(const void *p, int *out)
-{
-    SHIM_TRY
-    *out = static_cast<const Pylon::CBooleanParameter *>(p)->GetValue() ? 1 : 0;
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *boolean_node_set_value(void *p, int value)
-{
-    SHIM_TRY
-    static_cast<Pylon::CBooleanParameter *>(p)->SetValue(value != 0);
-    return nullptr;
-    SHIM_CATCH
-}
-
-/* -------------------------------------------------------------------------
- * CIntegerParameter
- * ---------------------------------------------------------------------- */
-
-void integer_parameter_destroy(void *p)
-{
-    delete static_cast<Pylon::CIntegerParameter *>(p);
-}
-
-const char *integer_node_get_unit(const void *p, char **out)
-{
-    SHIM_TRY
-    Pylon::String_t u = static_cast<Pylon::CIntegerParameter *>(const_cast<void*>(p))->GetUnit();
-    *out = strdup(u.c_str());
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *integer_node_get_value(const void *p, int64_t *out)
-{
-    SHIM_TRY
-    *out = static_cast<Pylon::CIntegerParameter *>(const_cast<void*>(p))->GetValue();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *integer_node_get_min(const void *p, int64_t *out)
-{
-    SHIM_TRY
-    *out = static_cast<Pylon::CIntegerParameter *>(const_cast<void*>(p))->GetMin();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *integer_node_get_max(const void *p, int64_t *out)
-{
-    SHIM_TRY
-    *out = static_cast<Pylon::CIntegerParameter *>(const_cast<void*>(p))->GetMax();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *integer_node_set_value(void *p, int64_t value)
-{
-    SHIM_TRY
-    static_cast<Pylon::CIntegerParameter *>(p)->SetValue(value);
-    return nullptr;
-    SHIM_CATCH
-}
-
-/* -------------------------------------------------------------------------
- * CFloatParameter
- * ---------------------------------------------------------------------- */
-
-void float_parameter_destroy(void *p)
-{
-    delete static_cast<Pylon::CFloatParameter *>(p);
-}
-
-const char *float_node_get_unit(const void *p, char **out)
-{
-    SHIM_TRY
-    Pylon::String_t u = static_cast<Pylon::CFloatParameter *>(const_cast<void *>(p))->GetUnit();
-    *out = strdup(u.c_str());
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *float_node_get_value(const void *p, double *out)
-{
-    SHIM_TRY
-    *out = static_cast<Pylon::CFloatParameter *>(const_cast<void*>(p))->GetValue();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *float_node_get_min(const void *p, double *out)
-{
-    SHIM_TRY
-    *out = static_cast<Pylon::CFloatParameter *>(const_cast<void*>(p))->GetMin();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *float_node_get_max(const void *p, double *out)
-{
-    SHIM_TRY
-    *out = static_cast<Pylon::CFloatParameter *>(const_cast<void*>(p))->GetMax();
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *float_node_set_value(void *p, double value)
-{
-    SHIM_TRY
-    static_cast<Pylon::CFloatParameter *>(p)->SetValue(value);
-    return nullptr;
-    SHIM_CATCH
-}
-
-/* -------------------------------------------------------------------------
- * CEnumParameter
- * ---------------------------------------------------------------------- */
-
-void enum_parameter_destroy(void *p)
-{
-    delete static_cast<Pylon::CEnumParameter *>(p);
-}
-
-const char *enum_node_get_value(const void *p, char **out)
-{
-    SHIM_TRY
-    Pylon::String_t v = static_cast<Pylon::CEnumParameter *>(const_cast<void*>(p))->GetValue();
-    *out = strdup(v.c_str());
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *enum_node_settable_values(const void *p, char ***out_values,
-                                      size_t *out_count)
-{
-    SHIM_TRY
-    Pylon::StringList_t names;
-    static_cast<Pylon::CEnumParameter *>(const_cast<void*>(p))->GetSettableValues(names);
-    size_t n = names.size();
-    char **arr = (char **)malloc(n * sizeof(char *));
-    for (size_t i = 0; i < n; i++) {
-        arr[i] = strdup(names[i].c_str());
+    size_t len = strings.size();
+    char **array = new_array<char *>(len);
+    for (size_t i = 0; i < len; i++) {
+        array[i] = strdup(strings[i].c_str());
+        if (!array[i]) {
+            free_strings(array, len);
+            throw std::bad_alloc();
+        }
     }
-    *out_values = arr;
-    *out_count = n;
-    return nullptr;
-    SHIM_CATCH
+    *out = array;
+    *out_len = len;
 }
 
-void enum_node_free_settable_values(char **values, size_t count)
+/* --- the pylon runtime --- */
+
+static int32_t runtime_initialize(char **error)
 {
-    for (size_t i = 0; i < count; i++) {
-        free(values[i]);
-    }
-    free(values);
+    return guarded(error, [&] { Pylon::PylonInitialize(); });
 }
 
-const char *enum_node_set_value(void *p, const char *value, size_t value_len)
+static void runtime_terminate(void)
 {
-    SHIM_TRY
-    Pylon::String_t v(value, value_len);
-    static_cast<Pylon::CEnumParameter *>(p)->SetValue(v);
-    return nullptr;
-    SHIM_CATCH
+    unreported([&] { Pylon::PylonTerminate(); });
 }
 
-/* -------------------------------------------------------------------------
- * CCommandParameter
- * ---------------------------------------------------------------------- */
-
-void command_parameter_destroy(void *p)
+static int32_t get_version(uint32_t *out_major, uint32_t *out_minor, uint32_t *out_subminor,
+                           uint32_t *out_build, char **error)
 {
-    delete static_cast<Pylon::CCommandParameter *>(p);
+    return guarded(error, [&] {
+        Pylon::GetPylonVersion(out_major, out_minor, out_subminor, out_build);
+    });
 }
 
-const char *command_node_execute(void *p, int verify)
+/* --- finding cameras --- */
+
+static int32_t create_first_device(pylon_camera **out, char **error)
 {
-    SHIM_TRY
-    static_cast<Pylon::CCommandParameter *>(p)->Execute(verify != 0);
-    return nullptr;
-    SHIM_CATCH
+    return guarded(error, [&] {
+        *out = new pylon_camera(Pylon::CTlFactory::GetInstance().CreateFirstDevice());
+    });
 }
 
-/* -------------------------------------------------------------------------
- * CGrabResultPtr
- * ---------------------------------------------------------------------- */
-
-const char *new_grab_result_ptr(void **out)
+static int32_t create_device(const pylon_device_info *info, pylon_camera **out, char **error)
 {
-    SHIM_TRY
-    *out = new Pylon::CGrabResultPtr();
-    return nullptr;
-    SHIM_CATCH
+    return guarded(error, [&] {
+        *out = new pylon_camera(Pylon::CTlFactory::GetInstance().CreateDevice(info->info));
+    });
 }
 
-void grab_result_ptr_destroy(void *p)
+static int32_t create_device_by_ip(const char *ip, size_t ip_len, pylon_camera **out,
+                                   char **error)
 {
-    delete grab_of(p);
+    return guarded(error, [&] {
+        /* Without the device class, pylon would look for the address among the
+         * cameras that answer a broadcast. */
+        Pylon::CDeviceInfo info;
+        info.SetDeviceClass(Pylon::BaslerGigEDeviceClass)
+            .SetIpAddress(Pylon::String_t(ip, ip_len));
+        *out = new pylon_camera(Pylon::CTlFactory::GetInstance().CreateDevice(info));
+    });
 }
 
-const char *grab_result_grab_succeeded(const void *p, int *out)
+static int32_t enumerate_devices(pylon_device_info ***out_list, size_t *out_len, char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GrabSucceeded() ? 1 : 0;
-    return nullptr;
-    SHIM_CATCH
+    return guarded(error, [&] {
+        Pylon::DeviceInfoList_t found;
+        Pylon::CTlFactory::GetInstance().EnumerateDevices(found);
+        std::vector<std::unique_ptr<pylon_device_info>> infos;
+        for (size_t i = 0; i < found.size(); i++) {
+            infos.emplace_back(new pylon_device_info{found[i]});
+        }
+        /* Nothing can fail after this. */
+        pylon_device_info **list = new_array<pylon_device_info *>(infos.size());
+        for (size_t i = 0; i < infos.size(); i++) {
+            list[i] = infos[i].release();
+        }
+        *out_list = list;
+        *out_len = infos.size();
+    });
 }
 
-const char *grab_result_error_description(const void *p, char **out)
+/* --- device info --- */
+
+static void device_info_destroy(pylon_device_info *info)
 {
-    SHIM_TRY
-    Pylon::String_t desc = (*grab_of(p))->GetErrorDescription();
-    *out = strdup(desc.c_str());
-    return nullptr;
-    SHIM_CATCH
+    unreported([&] { delete info; });
 }
 
-const char *grab_result_error_code(const void *p, uint32_t *out)
+static int32_t device_info_get_property_names(const pylon_device_info *info, char ***out,
+                                              size_t *out_len, char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetErrorCode();
-    return nullptr;
-    SHIM_CATCH
+    return guarded(error, [&] {
+        Pylon::StringList_t names;
+        info->info.GetPropertyNames(names);
+        give_strings(names, out, out_len);
+    });
 }
 
-const char *grab_result_width(const void *p, uint32_t *out)
+static int32_t device_info_get_property_value(const pylon_device_info *info, const char *name,
+                                              size_t name_len, char **out, char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetWidth();
-    return nullptr;
-    SHIM_CATCH
+    return guarded(error, [&] {
+        Pylon::String_t value;
+        if (!info->info.GetPropertyValue(Pylon::String_t(name, name_len), value)) {
+            throw ShimError{PYLON_SHIM_NOT_FOUND,
+                            "there is no property \"" + std::string(name, name_len) + "\""};
+        }
+        *out = copy_string(value.c_str());
+    });
 }
 
-const char *grab_result_height(const void *p, uint32_t *out)
+/* --- camera --- */
+
+static void camera_destroy(pylon_camera *camera)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetHeight();
-    return nullptr;
-    SHIM_CATCH
+    unreported([&] { delete camera; });
 }
 
-const char *grab_result_offset_x(const void *p, uint32_t *out)
+static int32_t camera_get_device_info(const pylon_camera *camera, pylon_device_info **out,
+                                      char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetOffsetX();
-    return nullptr;
-    SHIM_CATCH
+    return with_camera(camera, error, [&](pylon_camera &c) {
+        *out = new pylon_device_info{c.GetDeviceInfo()};
+    });
 }
 
-const char *grab_result_offset_y(const void *p, uint32_t *out)
+static int32_t camera_open(pylon_camera *camera, char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetOffsetY();
-    return nullptr;
-    SHIM_CATCH
+    return with_camera(camera, error, [&](pylon_camera &c) { c.Open(); });
 }
 
-const char *grab_result_padding_x(const void *p, uint32_t *out)
+static int32_t camera_close(pylon_camera *camera, char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetPaddingX();
-    return nullptr;
-    SHIM_CATCH
+    return with_camera(camera, error, [&](pylon_camera &c) { c.Close(); });
 }
 
-const char *grab_result_padding_y(const void *p, uint32_t *out)
+static int32_t camera_is_open(const pylon_camera *camera, int32_t *out, char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetPaddingY();
-    return nullptr;
-    SHIM_CATCH
+    return with_camera(camera, error, [&](pylon_camera &c) { *out = c.IsOpen(); });
 }
 
-const char *grab_result_buffer(const void *p, const uint8_t **out_buf,
-                               size_t *out_len)
+static int32_t camera_is_removed(const pylon_camera *camera, int32_t *out, char **error)
 {
-    SHIM_TRY
-    *out_buf = reinterpret_cast<const uint8_t *>((*grab_of(p))->GetBuffer());
-    *out_len = (*grab_of(p))->GetImageSize();
-    return nullptr;
-    SHIM_CATCH
+    return with_camera(camera, error,
+                       [&](pylon_camera &c) { *out = c.IsCameraDeviceRemoved(); });
 }
 
-const char *grab_result_payload_size(const void *p, uint32_t *out)
+static int32_t camera_start_grabbing(pylon_camera *camera, int64_t max_images, int32_t strategy,
+                                     char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetPayloadSize();
-    return nullptr;
-    SHIM_CATCH
+    return with_camera(camera, error, [&](pylon_camera &c) {
+        Pylon::EGrabStrategy s = grab_strategy_of(strategy);
+        if (max_images < 0) {
+            c.StartGrabbing(s);
+        } else {
+            c.StartGrabbing(static_cast<size_t>(max_images), s);
+        }
+    });
 }
 
-const char *grab_result_buffer_size(const void *p, uint32_t *out)
+static int32_t camera_stop_grabbing(pylon_camera *camera, char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetImageSize();
-    return nullptr;
-    SHIM_CATCH
+    return with_camera(camera, error, [&](pylon_camera &c) { c.StopGrabbing(); });
 }
 
-const char *grab_result_block_id(const void *p, uint64_t *out)
+static int32_t camera_is_grabbing(const pylon_camera *camera)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetBlockID();
-    return nullptr;
-    SHIM_CATCH
+    int32_t grabbing = 0;
+    unreported([&] { grabbing = camera->IsGrabbing(); });
+    return grabbing;
 }
 
-const char *grab_result_time_stamp(const void *p, uint64_t *out)
+static int32_t camera_retrieve_result(pylon_camera *camera, pylon_grab_result *result,
+                                      uint32_t timeout_ms, int32_t fail_on_timeout, int32_t *out,
+                                      char **error)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetTimeStamp();
-    return nullptr;
-    SHIM_CATCH
+    /* RetrieveResult() takes the camera's lock itself, but not while it waits. */
+    return with_unlocked_camera(camera, error, [&](pylon_camera &c) {
+        *out = c.RetrieveResult(timeout_ms, result->ptr,
+                                fail_on_timeout ? Pylon::TimeoutHandling_ThrowException
+                                                : Pylon::TimeoutHandling_Return);
+    });
 }
 
-const char *grab_result_stride(const void *p, size_t *out)
+static int32_t camera_get_wait_object(const pylon_camera *camera, int32_t which,
+                                      pylon_wait_object **out, char **error)
 {
-    SHIM_TRY
-    bool ok = (*grab_of(p))->GetStride(*out);
-    (void)ok;
-    return nullptr;
-    SHIM_CATCH
+    return with_camera(camera, error, [&](pylon_camera &c) {
+        /* A copy of a wait object has its own handle or file descriptor. */
+        switch (which) {
+        case PYLON_WAIT_GRAB_RESULT:
+            *out = new pylon_wait_object{c.GetGrabResultWaitObject()};
+            break;
+        case PYLON_WAIT_GRAB_STOP:
+            *out = new pylon_wait_object{c.GetGrabStopWaitObject()};
+            break;
+        default: throw ShimError{PYLON_SHIM_INVALID_ARGUMENT, "unknown wait object"};
+        }
+    });
 }
 
-const char *grab_result_image_size(const void *p, uint32_t *out)
+/* --- wait object --- */
+
+static void wait_object_destroy(pylon_wait_object *object)
 {
-    SHIM_TRY
-    *out = (*grab_of(p))->GetImageSize();
-    return nullptr;
-    SHIM_CATCH
+    unreported([&] { delete object; });
 }
 
-const char *grab_result_get_chunk_data_node_map(const void *p,
-                                                const void **out_node_map)
+static int32_t wait_object_wait(const pylon_wait_object *object, uint32_t timeout_ms, int32_t *out,
+                                char **error)
 {
-    SHIM_TRY
-    *out_node_map = &(*grab_of(p))->GetChunkDataNodeMap();
-    return nullptr;
-    SHIM_CATCH
-}
-
-/* -------------------------------------------------------------------------
- * CDeviceInfo
- * ---------------------------------------------------------------------- */
-
-void device_info_destroy(void *p)
-{
-    delete devinfo_of(p);
-}
-
-const char *device_info_clone(const void *p, void **out)
-{
-    SHIM_TRY
-    *out = new Pylon::CDeviceInfo(*devinfo_of(p));
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *device_info_get_property_names(const void *p,
-                                           char ***out_names,
-                                           size_t *out_count)
-{
-    SHIM_TRY
-    Pylon::StringList_t names;
-    devinfo_of(p)->GetPropertyNames(names);
-    size_t n = names.size();
-    char **arr = (char **)malloc(n * sizeof(char *));
-    for (size_t i = 0; i < n; i++) {
-        arr[i] = strdup(names[i].c_str());
-    }
-    *out_names = arr;
-    *out_count = n;
-    return nullptr;
-    SHIM_CATCH
-}
-
-void device_info_free_property_names(char **names, size_t count)
-{
-    for (size_t i = 0; i < count; i++) {
-        free(names[i]);
-    }
-    free(names);
-}
-
-const char *device_info_get_property_value(const void *p,
-                                           const char *name, size_t name_len,
-                                           char **out)
-{
-    SHIM_TRY
-    Pylon::String_t n(name, name_len);
-    Pylon::String_t result;
-    bool ok = devinfo_of(p)->GetPropertyValue(n, result);
-    if (!ok) {
-        return make_error("property not found");
-    }
-    *out = strdup(result.c_str());
-    return nullptr;
-    SHIM_CATCH
-}
-
-const char *device_info_get_model_name(const void *p, char **out)
-{
-    SHIM_TRY
-    Pylon::String_t name = devinfo_of(p)->GetModelName();
-    *out = strdup(name.c_str());
-    return nullptr;
-    SHIM_CATCH
+    return guarded(error, [&] { *out = object->object.Wait(timeout_ms); });
 }
 
 #if defined(_WIN32)
-/* -------------------------------------------------------------------------
- * WaitObject (Windows stream)
- * ---------------------------------------------------------------------- */
-
-void wait_object_destroy(void *p)
+static constexpr decltype(pylon_shim_api::wait_object_dup_fd) wait_object_dup_fd = nullptr;
+#else
+static int32_t wait_object_dup_fd(const pylon_wait_object *object, int32_t *out, char **error)
 {
-    delete static_cast<Pylon::WaitObject *>(p);
-}
-
-const char *wait_object_wait(const void *p, uint64_t timeout_ms, int *out)
-{
-    SHIM_TRY
-    *out = static_cast<const Pylon::WaitObject *>(p)->Wait(timeout_ms) ? 1 : 0;
-    return nullptr;
-    SHIM_CATCH
+    return guarded(error, [&] {
+        int fd = fcntl(object->object.GetFd(), F_DUPFD_CLOEXEC, 0);
+        if (fd < 0) {
+            throw ShimError{PYLON_SHIM_ERROR,
+                            std::string("cannot duplicate the file descriptor: ") +
+                                strerror(errno)};
+        }
+        *out = fd;
+    });
 }
 #endif
 
-static const pylon_cabi_api k_pylon_cabi_api = {
+/* --- grab result --- */
+
+static int32_t grab_result_new(pylon_grab_result **out, char **error)
+{
+    return guarded(error, [&] { *out = new pylon_grab_result{}; });
+}
+
+static void grab_result_destroy(pylon_grab_result *result)
+{
+    unreported([&] { delete result; });
+}
+
+/* Defines a function that returns one number. */
+#define GRAB_RESULT_GETTER(name, type, expression)                                                \
+    static int32_t name(const pylon_grab_result *result, type *out, char **error)                 \
+    {                                                                                             \
+        return with_result(result, error, [&](Pylon::CGrabResultData &data) {                     \
+            *out = static_cast<type>(expression);                                                 \
+        });                                                                                       \
+    }
+
+GRAB_RESULT_GETTER(grab_result_succeeded, int32_t, data.GrabSucceeded())
+GRAB_RESULT_GETTER(grab_result_error_code, uint32_t, data.GetErrorCode())
+GRAB_RESULT_GETTER(grab_result_width, uint32_t, data.GetWidth())
+GRAB_RESULT_GETTER(grab_result_height, uint32_t, data.GetHeight())
+GRAB_RESULT_GETTER(grab_result_offset_x, uint32_t, data.GetOffsetX())
+GRAB_RESULT_GETTER(grab_result_offset_y, uint32_t, data.GetOffsetY())
+GRAB_RESULT_GETTER(grab_result_padding_x, uint32_t, data.GetPaddingX())
+GRAB_RESULT_GETTER(grab_result_padding_y, uint32_t, data.GetPaddingY())
+GRAB_RESULT_GETTER(grab_result_image_size, size_t, data.GetImageSize())
+GRAB_RESULT_GETTER(grab_result_payload_size, size_t, data.GetPayloadSize())
+GRAB_RESULT_GETTER(grab_result_buffer_size, size_t, data.GetBufferSize())
+GRAB_RESULT_GETTER(grab_result_pixel_type, uint32_t, data.GetPixelType())
+GRAB_RESULT_GETTER(grab_result_block_id, uint64_t, data.GetBlockID())
+GRAB_RESULT_GETTER(grab_result_time_stamp, uint64_t, data.GetTimeStamp())
+GRAB_RESULT_GETTER(grab_result_skipped_images, int64_t, data.GetNumberOfSkippedImages())
+
+static int32_t grab_result_error_description(const pylon_grab_result *result, char **out,
+                                             char **error)
+{
+    return with_result(result, error, [&](Pylon::CGrabResultData &data) {
+        *out = copy_string(data.GetErrorDescription().c_str());
+    });
+}
+
+static int32_t grab_result_stride(const pylon_grab_result *result, size_t *out, char **error)
+{
+    return with_result(result, error, [&](Pylon::CGrabResultData &data) {
+        size_t stride = 0;
+        if (!data.GetStride(stride)) {
+            throw ShimError{PYLON_SHIM_ERROR, "the rows of this image are not a whole number of "
+                                              "bytes apart"};
+        }
+        *out = stride;
+    });
+}
+
+static int32_t grab_result_buffer(const pylon_grab_result *result, const uint8_t **out,
+                                  size_t *out_len, char **error)
+{
+    return with_result(result, error, [&](Pylon::CGrabResultData &data) {
+        *out = static_cast<const uint8_t *>(data.GetBuffer());
+        *out_len = data.GetImageSize();
+    });
+}
+
+static int32_t grab_result_pixel_type_name(const pylon_grab_result *result, char **out,
+                                           char **error)
+{
+    return with_result(result, error, [&](Pylon::CGrabResultData &data) {
+        const char *name = Pylon::CPixelTypeMapper::GetNameByPixelType(data.GetPixelType(),
+                                                                       Pylon::SFNCVersion_2_0);
+        *out = copy_string(name ? name : "");
+    });
+}
+
+/* --- node maps --- */
+
+static int32_t node_map_load(const pylon_node_map *map, const char *filename, size_t filename_len,
+                             int32_t validate, char **error)
+{
+    return with_node_map(map, error, [&](GenApi::INodeMap &nodes) {
+        Pylon::CFeaturePersistence::Load(Pylon::String_t(filename, filename_len), &nodes,
+                                         validate != 0);
+    });
+}
+
+static int32_t node_map_save(const pylon_node_map *map, const char *filename, size_t filename_len,
+                             char **error)
+{
+    return with_node_map(map, error, [&](GenApi::INodeMap &nodes) {
+        Pylon::CFeaturePersistence::Save(Pylon::String_t(filename, filename_len), &nodes);
+    });
+}
+
+static int32_t node_map_load_from_string(const pylon_node_map *map, const char *features,
+                                         size_t features_len, int32_t validate, char **error)
+{
+    return with_node_map(map, error, [&](GenApi::INodeMap &nodes) {
+        Pylon::CFeaturePersistence::LoadFromString(Pylon::String_t(features, features_len), &nodes,
+                                                   validate != 0);
+    });
+}
+
+static int32_t node_map_save_to_string(const pylon_node_map *map, char **out, char **error)
+{
+    return with_node_map(map, error, [&](GenApi::INodeMap &nodes) {
+        Pylon::String_t features;
+        Pylon::CFeaturePersistence::SaveToString(features, &nodes);
+        *out = copy_string(features.c_str());
+    });
+}
+
+/* --- nodes --- */
+
+static int32_t node_get_access(const pylon_node_map *map, const char *name, size_t name_len,
+                               int32_t type, int32_t *out, char **error)
+{
+    return with_node_map(map, error, [&](GenApi::INodeMap &nodes) {
+        Pylon::String_t n(name, name_len);
+        switch (type) {
+        case PYLON_NODE_BOOLEAN: *out = node_access<Pylon::CBooleanParameter>(nodes, n); break;
+        case PYLON_NODE_INTEGER: *out = node_access<Pylon::CIntegerParameter>(nodes, n); break;
+        case PYLON_NODE_FLOAT: *out = node_access<Pylon::CFloatParameter>(nodes, n); break;
+        case PYLON_NODE_ENUM: *out = node_access<Pylon::CEnumParameter>(nodes, n); break;
+        case PYLON_NODE_COMMAND: *out = node_access<Pylon::CCommandParameter>(nodes, n); break;
+        case PYLON_NODE_STRING: *out = node_access<Pylon::CStringParameter>(nodes, n); break;
+        default: throw ShimError{PYLON_SHIM_INVALID_ARGUMENT, "unknown type of node"};
+        }
+    });
+}
+
+/* Defines a function that reads a number from a node. */
+#define NODE_GETTER(name, parameter, type, method)                                                \
+    static int32_t name(const pylon_node_map *map, const char *node_name, size_t name_len,        \
+                        type *out, char **error)                                                  \
+    {                                                                                             \
+        return with_node<Pylon::parameter>(map, node_name, name_len, error,                       \
+                                           [&](Pylon::parameter &node) { *out = node.method(); }); \
+    }
+
+/* Defines a function that reads a string from a node. */
+#define NODE_STRING_GETTER(name, parameter, method)                                               \
+    static int32_t name(const pylon_node_map *map, const char *node_name, size_t name_len,        \
+                        char **out, char **error)                                                 \
+    {                                                                                             \
+        return with_node<Pylon::parameter>(                                                       \
+            map, node_name, name_len, error,                                                      \
+            [&](Pylon::parameter &node) { *out = copy_string(node.method().c_str()); });          \
+    }
+
+/* Defines a function that writes a number to a node. `value` is its argument. */
+#define NODE_SETTER(name, parameter, type, call)                                                  \
+    static int32_t name(const pylon_node_map *map, const char *node_name, size_t name_len,        \
+                        type value, char **error)                                                 \
+    {                                                                                             \
+        return with_node<Pylon::parameter>(map, node_name, name_len, error,                       \
+                                           [&](Pylon::parameter &node) { node.call; });           \
+    }
+
+/* Defines a function that writes a string to a node. */
+#define NODE_STRING_SETTER(name, parameter)                                                       \
+    static int32_t name(const pylon_node_map *map, const char *node_name, size_t name_len,        \
+                        const char *value, size_t value_len, char **error)                        \
+    {                                                                                             \
+        return with_node<Pylon::parameter>(                                                       \
+            map, node_name, name_len, error,                                                      \
+            [&](Pylon::parameter &node) { node.SetValue(Pylon::String_t(value, value_len)); });   \
+    }
+
+NODE_GETTER(boolean_node_get_value, CBooleanParameter, int32_t, GetValue)
+NODE_SETTER(boolean_node_set_value, CBooleanParameter, int32_t, SetValue(value != 0))
+
+NODE_GETTER(integer_node_get_value, CIntegerParameter, int64_t, GetValue)
+NODE_GETTER(integer_node_get_min, CIntegerParameter, int64_t, GetMin)
+NODE_GETTER(integer_node_get_max, CIntegerParameter, int64_t, GetMax)
+NODE_STRING_GETTER(integer_node_get_unit, CIntegerParameter, GetUnit)
+NODE_SETTER(integer_node_set_value, CIntegerParameter, int64_t, SetValue(value))
+
+NODE_GETTER(float_node_get_value, CFloatParameter, double, GetValue)
+NODE_GETTER(float_node_get_min, CFloatParameter, double, GetMin)
+NODE_GETTER(float_node_get_max, CFloatParameter, double, GetMax)
+NODE_STRING_GETTER(float_node_get_unit, CFloatParameter, GetUnit)
+NODE_SETTER(float_node_set_value, CFloatParameter, double, SetValue(value))
+
+NODE_STRING_GETTER(enum_node_get_value, CEnumParameter, GetValue)
+NODE_STRING_SETTER(enum_node_set_value, CEnumParameter)
+
+NODE_STRING_GETTER(string_node_get_value, CStringParameter, GetValue)
+NODE_STRING_SETTER(string_node_set_value, CStringParameter)
+
+NODE_SETTER(command_node_execute, CCommandParameter, int32_t, Execute(value != 0))
+
+static int32_t enum_node_get_settable_values(const pylon_node_map *map, const char *name,
+                                             size_t name_len, char ***out, size_t *out_len,
+                                             char **error)
+{
+    return with_node<Pylon::CEnumParameter>(map, name, name_len, error,
+                                            [&](Pylon::CEnumParameter &node) {
+                                                Pylon::StringList_t values;
+                                                node.GetSettableValues(values);
+                                                give_strings(values, out, out_len);
+                                            });
+}
+
+/* -------------------------------------------------------------------------
+ * Exported functions
+ * ---------------------------------------------------------------------- */
+
+#define PYLON_SHIM_ENTRY(result, name, parameters) name,
+
+static const pylon_shim_api k_api = {
     PYLON_CABI_VERSION,
-    sizeof(pylon_cabi_api),
-
-    pylon_cxx_free_str,
-    pylon_cxx_free_ptr,
-
-    pylon_initialize,
-    pylon_terminate,
-    pylon_get_version,
-
-    tl_factory_create_first_device,
-    tl_factory_create_device,
-    tl_factory_enumerate_devices,
-
-    instant_camera_destroy,
-    instant_camera_get_device_info,
-    instant_camera_open,
-    instant_camera_is_open,
-    instant_camera_close,
-    instant_camera_start_grabbing,
-    instant_camera_stop_grabbing,
-    instant_camera_is_grabbing,
-    instant_camera_start_grabbing_with_strategy,
-    instant_camera_start_grabbing_with_count,
-    instant_camera_start_grabbing_with_count_and_strategy,
-    instant_camera_retrieve_result,
-    instant_camera_get_node_map,
-    instant_camera_get_tl_node_map,
-    instant_camera_get_stream_grabber_node_map,
-    instant_camera_get_event_grabber_node_map,
-    instant_camera_get_instant_camera_node_map,
-#if !defined(_WIN32)
-    instant_camera_wait_object_fd,
-#endif
-#if defined(_WIN32)
-    instant_camera_wait_object,
-#endif
-
-    node_map_load,
-    node_map_save,
-    node_map_load_from_string,
-    node_map_save_to_string,
-    node_map_get_boolean_parameter,
-    node_map_get_integer_parameter,
-    node_map_get_float_parameter,
-    node_map_get_enum_parameter,
-    node_map_get_command_parameter,
-
-    boolean_parameter_destroy,
-    boolean_node_get_value,
-    boolean_node_set_value,
-
-    integer_parameter_destroy,
-    integer_node_get_unit,
-    integer_node_get_value,
-    integer_node_get_min,
-    integer_node_get_max,
-    integer_node_set_value,
-
-    float_parameter_destroy,
-    float_node_get_unit,
-    float_node_get_value,
-    float_node_get_min,
-    float_node_get_max,
-    float_node_set_value,
-
-    enum_parameter_destroy,
-    enum_node_get_value,
-    enum_node_settable_values,
-    enum_node_free_settable_values,
-    enum_node_set_value,
-
-    command_parameter_destroy,
-    command_node_execute,
-
-    new_grab_result_ptr,
-    grab_result_ptr_destroy,
-    grab_result_grab_succeeded,
-    grab_result_error_description,
-    grab_result_error_code,
-    grab_result_width,
-    grab_result_height,
-    grab_result_offset_x,
-    grab_result_offset_y,
-    grab_result_padding_x,
-    grab_result_padding_y,
-    grab_result_buffer,
-    grab_result_payload_size,
-    grab_result_buffer_size,
-    grab_result_block_id,
-    grab_result_time_stamp,
-    grab_result_stride,
-    grab_result_image_size,
-    grab_result_get_chunk_data_node_map,
-
-    device_info_destroy,
-    device_info_clone,
-    device_info_get_property_names,
-    device_info_free_property_names,
-    device_info_get_property_value,
-    device_info_get_model_name,
-
-#if defined(_WIN32)
-    wait_object_destroy,
-    wait_object_wait,
-#endif
+    sizeof(pylon_shim_api),
+    PYLON_SHIM_FUNCTIONS(PYLON_SHIM_ENTRY)
 };
-
-const pylon_cabi_api *pylon_cabi_get_api(void)
-{
-    return &k_pylon_cabi_api;
-}
 
 const pylon_shim_api *pylon_shim_get_api(void)
 {
-    return pylon_cabi_get_api();
+    return &k_api;
 }
 
 const char *pylon_cabi_build_info(void)
 {
     return k_pylon_cabi_build_info.text;
-}
-
-const char *pylon_cabi_create_device_by_ip(const char *ip, void **out_camera)
-{
-    SHIM_TRY
-    /* Without the device class, pylon would look for the address among the
-     * cameras that answer a broadcast. */
-    Pylon::CDeviceInfo info;
-    info.SetDeviceClass(Pylon::BaslerGigEDeviceClass).SetIpAddress(ip);
-    *out_camera = new Pylon::CInstantCamera(
-        Pylon::CTlFactory::GetInstance().CreateDevice(info));
-    return nullptr;
-    SHIM_CATCH
 }
 
 } /* extern "C" */

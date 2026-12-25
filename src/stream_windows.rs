@@ -20,7 +20,7 @@ impl Stream for InstantCamera {
             .expect("Getting a camera wait-object should not fail");
         if self.wait_thread.borrow().is_none() {
             self.wait_thread = Some(std::thread::spawn(move || {
-                while let Ok(true) = wait_object.wait(u64::MAX) {
+                while let Ok(true) = wait_object.wait(u32::MAX) {
                     waker.wake_by_ref();
                 }
             }))

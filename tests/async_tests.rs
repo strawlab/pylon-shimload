@@ -5,6 +5,7 @@ use pylon_shimload::{
 use tokio_stream::{StreamExt, StreamMap};
 
 #[tokio::test]
+#[ignore = "needs a shim and a camera"]
 async fn streaming_works() -> PylonResult<()> {
     let mut images = 10;
     let mut cam = create_first_device()?;
@@ -19,6 +20,7 @@ async fn streaming_works() -> PylonResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "needs a shim and a camera"]
 async fn streaming_all_cams_works() -> PylonResult<()> {
     let mut streams = StreamMap::new();
     enumerate_devices()?
@@ -42,6 +44,7 @@ async fn streaming_all_cams_works() -> PylonResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "needs a shim and a camera"]
 async fn start_stop_loop_works() -> PylonResult<()> {
     let mut cam = create_first_device()?;
     cam.open()?;
@@ -60,6 +63,7 @@ async fn start_stop_loop_works() -> PylonResult<()> {
 
 /// The grab ends by itself, without `stop_grabbing()`.
 #[tokio::test]
+#[ignore = "needs a shim and a camera"]
 async fn restart_after_counted_grab() -> PylonResult<()> {
     let mut cam = create_first_device()?;
     cam.open()?;

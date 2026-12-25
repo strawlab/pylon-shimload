@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use crate::{PylonResult, shim_loader};
+use crate::{PylonResult, ffi, shim_loader};
 
 /// How many leases exist. pylon is initialized while this is not zero.
 static LEASES: Mutex<usize> = Mutex::new(0);
@@ -21,7 +21,11 @@ impl RuntimeLease {
         if *leases == 0 {
             let shim = shim_loader::shim_or_err()?;
             // SAFETY: this function has no preconditions.
-            unsafe { (shim.pylon_initialize)() };
+            unsafe {
+                ffi::check("runtime_initialize", |error| {
+                    (shim.runtime_initialize)(error)
+                })
+            }?;
         }
         *leases += 1;
         Ok(RuntimeLease(()))
@@ -41,7 +45,7 @@ impl Drop for RuntimeLease {
         *leases -= 1;
         if *leases == 0 {
             // SAFETY: this was the last lease, so no object of pylon exists.
-            unsafe { (shim_loader::shim().pylon_terminate)(1) };
+            unsafe { (shim_loader::shim().runtime_terminate)() };
         }
     }
 }
@@ -51,7 +55,11 @@ pub(crate) fn runtime_version() -> PylonResult<crate::PylonVersion> {
     let shim = shim_loader::shim_or_err()?;
     let (mut major, mut minor, mut subminor, mut build) = (0, 0, 0, 0);
     // SAFETY: all four can be written to.
-    unsafe { (shim.pylon_get_version)(&mut major, &mut minor, &mut subminor, &mut build) };
+    unsafe {
+        ffi::check("get_version", |error| {
+            (shim.get_version)(&mut major, &mut minor, &mut subminor, &mut build, error)
+        })
+    }?;
     Ok(crate::PylonVersion {
         major,
         minor,

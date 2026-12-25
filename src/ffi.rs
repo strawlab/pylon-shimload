@@ -4,41 +4,25 @@
 //! here for each kind, and the rest of the crate calls the shim only through
 //! these. The exception is `runtime_impl`, which starts and stops pylon.
 //!
-//! To audit the calls into the shim, check that
+//! To audit the calls into the shim, check that every wrapper here is right for
+//! all functions of the type it accepts, by the rules that are described in
+//! `libpylon-cabi/include/libpylon-cabi.h`. That the declarations in
+//! [`crate::shim_api`] match the header is checked by a test.
 //!
-//! - the declarations in [`ShimApi`](crate::shim_loader::ShimApi) match
-//!   `libpylon-cabi/include/libpylon-cabi.h`, including which C++ object each
-//!   `void *` stands for;
-//! - every wrapper here is right for all functions of the type it accepts.
-//!
-//! The wrappers rely on these conventions of the shim, which hold for every
-//! function in the table:
-//!
-//! - A returned `const char *` is null on success and otherwise an error
-//!   message that the caller must free.
-//! - Output pointers are written only on success. The pointers passed in are not
-//!   kept after the call.
-//! - A string passed in is a pointer and a length, and need not end in NUL.
-//! - A `char **` output gives a NUL-terminated string that the caller must free.
-//! - A `void **` output gives a new object that the caller must destroy. A
-//!   `const void **` output gives an object that belongs to the one asked.
-//!
-//! One thing is not enforced here: a parameter refers to a node in its node
-//! map, but does not borrow from it. The rest of the crate must tie every
-//! parameter to the owner of its node map with [`crate::stale`], which makes
-//! the parameter unusable when the node map is gone. Giving the parameter a
-//! lifetime changes the public API, see `docs/breaking-changes.md`.
+//! The shim gives out only objects that depend on no other object, so a
+//! [`Handle`] can be dropped at any time. A node is not an object here but a
+//! [`Node`], which is a name and a borrow of the owner of the node map.
 
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, c_char};
 use std::marker::{PhantomData, PhantomPinned};
 use std::ops::Deref;
 use std::ptr::{NonNull, null, null_mut};
+use std::sync::{Mutex, TryLockError};
 
+use crate::error::ErrorKind;
+use crate::shim_api::{ErrorOut, Status};
 use crate::shim_loader::shim;
-use crate::{PylonError, PylonResult, ShimError};
-
-/// What most shim functions return: null, or an error message to be freed.
-pub(crate) type CError = *const c_char;
+use crate::{PylonError, PylonResult};
 
 /// A function of the shim with its name, which is used in errors.
 /// Made by [`op!`].
@@ -59,445 +43,106 @@ macro_rules! op {
 pub(crate) use op;
 
 // =========================================================================
-// C++ objects
-// =========================================================================
-
-/// A C++ object that is only ever used behind a pointer.
-///
-/// A reference to one always comes from the shim, and is valid for its
-/// lifetime. The types are distinct, so that the compiler refuses to pass an
-/// object to a function meant for another kind.
-pub(crate) trait Object: Sized {
-    fn as_ptr(&self) -> *mut Self {
-        std::ptr::from_ref(self).cast_mut()
-    }
-
-    /// Calls a function without arguments.
-    fn call(&self, op: Op<unsafe extern "C" fn(*mut Self) -> CError>) -> PylonResult<()> {
-        // SAFETY: `self` is a valid object.
-        unsafe { check(op.name, (op.func)(self.as_ptr())) }
-    }
-
-    /// Calls a function with one argument.
-    fn call_with<A: Scalar>(
-        &self,
-        op: Op<unsafe extern "C" fn(*mut Self, A) -> CError>,
-        arg: A,
-    ) -> PylonResult<()> {
-        // SAFETY: `self` is a valid object and `arg` is a plain number.
-        unsafe { check(op.name, (op.func)(self.as_ptr(), arg)) }
-    }
-
-    /// Calls a function with two arguments.
-    fn call_with2<A: Scalar, B: Scalar>(
-        &self,
-        op: Op<unsafe extern "C" fn(*mut Self, A, B) -> CError>,
-        a: A,
-        b: B,
-    ) -> PylonResult<()> {
-        // SAFETY: `self` is a valid object, `a` and `b` are plain numbers.
-        unsafe { check(op.name, (op.func)(self.as_ptr(), a, b)) }
-    }
-
-    /// Calls a function with a string argument.
-    fn call_with_str(
-        &self,
-        op: Op<unsafe extern "C" fn(*mut Self, *const c_char, usize) -> CError>,
-        arg: &str,
-    ) -> PylonResult<()> {
-        // SAFETY: `self` is a valid object, pointer and length are of a `str`.
-        unsafe {
-            check(
-                op.name,
-                (op.func)(self.as_ptr(), arg.as_ptr().cast(), arg.len()),
-            )
-        }
-    }
-
-    /// Reads a number.
-    fn get<V: Scalar>(
-        &self,
-        op: Op<unsafe extern "C" fn(*const Self, *mut V) -> CError>,
-    ) -> PylonResult<V> {
-        let mut out = V::default();
-        // SAFETY: `self` is a valid object and `out` can be written to.
-        unsafe { check(op.name, (op.func)(self, &mut out)) }?;
-        Ok(out)
-    }
-
-    /// Reads a string.
-    fn get_string(
-        &self,
-        op: Op<unsafe extern "C" fn(*const Self, *mut *mut c_char) -> CError>,
-    ) -> PylonResult<String> {
-        let mut out = null_mut();
-        // SAFETY: `self` is a valid object and `out` can be written to. On
-        // success, `out` is a string that is ours to free.
-        unsafe {
-            check(op.name, (op.func)(self, &mut out))?;
-            Ok(take_str(not_null(op.name, out)?))
-        }
-    }
-
-    /// Reads the string with the given name.
-    fn get_string_by_name(
-        &self,
-        op: Op<unsafe extern "C" fn(*const Self, *const c_char, usize, *mut *mut c_char) -> CError>,
-        name: &str,
-    ) -> PylonResult<String> {
-        let mut out = null_mut();
-        // SAFETY: as in `get_string`; pointer and length are of a `str`.
-        unsafe {
-            check(
-                op.name,
-                (op.func)(self, name.as_ptr().cast(), name.len(), &mut out),
-            )?;
-            Ok(take_str(not_null(op.name, out)?))
-        }
-    }
-
-    /// Reads a list of strings. `free` must be the function that frees the
-    /// lists returned by `op`.
-    fn get_strings(
-        &self,
-        op: Op<unsafe extern "C" fn(*const Self, *mut *mut *mut c_char, *mut usize) -> CError>,
-        free: Op<unsafe extern "C" fn(*mut *mut c_char, usize)>,
-    ) -> PylonResult<Vec<String>> {
-        let mut array = null_mut();
-        let mut len = 0;
-        // SAFETY: `self` is a valid object, `array` and `len` can be written to.
-        // On success, `array` has `len` strings and is ours to free. It may be
-        // null if `len` is 0.
-        unsafe {
-            check(op.name, (op.func)(self, &mut array, &mut len))?;
-            if len > 0 {
-                not_null(op.name, array)?;
-            }
-            let strings = (0..len)
-                .map(|i| CStr::from_ptr(*array.add(i)).to_string_lossy().into_owned())
-                .collect();
-            (free.func)(array, len);
-            Ok(strings)
-        }
-    }
-
-    /// Gets a new object.
-    fn get_object<U: Owned>(
-        &self,
-        op: Op<unsafe extern "C" fn(*const Self, *mut *mut U) -> CError>,
-    ) -> PylonResult<Handle<U>> {
-        let mut out = null_mut();
-        // SAFETY: `self` is a valid object and `out` can be written to. On
-        // success, `out` is an object that is ours to destroy.
-        unsafe {
-            check(op.name, (op.func)(self, &mut out))?;
-            Ok(Handle(not_null(op.name, out)?))
-        }
-    }
-
-    /// Gets a new object for the given name.
-    fn get_object_by_name<U: Owned>(
-        &self,
-        op: Op<unsafe extern "C" fn(*const Self, *const c_char, usize, *mut *mut U) -> CError>,
-        name: &str,
-    ) -> PylonResult<Handle<U>> {
-        let mut out = null_mut();
-        // SAFETY: as in `get_object`; pointer and length are of a `str`.
-        unsafe {
-            check(
-                op.name,
-                (op.func)(self, name.as_ptr().cast(), name.len(), &mut out),
-            )?;
-            Ok(Handle(not_null(op.name, out)?))
-        }
-    }
-
-    /// Gets an object that belongs to this one.
-    fn get_ref<U: Object>(
-        &self,
-        op: Op<unsafe extern "C" fn(*const Self, *mut *const U) -> CError>,
-    ) -> PylonResult<&U> {
-        let mut out = null();
-        // SAFETY: `self` is a valid object and `out` can be written to. On
-        // success, `out` is valid as long as `self`, whose lifetime it gets.
-        unsafe {
-            check(op.name, (op.func)(self, &mut out))?;
-            Ok(not_null(op.name, out.cast_mut())?.as_ref())
-        }
-    }
-}
-
-/// An [`Object`] that the caller of the shim owns and must destroy.
-pub(crate) trait Owned: Object {
-    /// The function that destroys an object of this type.
-    fn destroy() -> unsafe extern "C" fn(*mut Self);
-}
-
-/// Owns a C++ object, and destroys it when dropped.
-pub(crate) struct Handle<T: Owned>(NonNull<T>);
-
-impl<T: Owned> Deref for Handle<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        // SAFETY: the object is valid until the handle is dropped.
-        unsafe { self.0.as_ref() }
-    }
-}
-
-impl<T: Owned> Drop for Handle<T> {
-    fn drop(&mut self) {
-        // SAFETY: the handle owns the object, and nothing can borrow from the
-        // handle any more.
-        unsafe { T::destroy()(self.0.as_ptr()) }
-    }
-}
-
-macro_rules! objects {
-    ($($name:ident $(: $destroy:ident)?;)*) => {$(
-        #[repr(C)]
-        pub(crate) struct $name {
-            _opaque: [u8; 0],
-            // Not `Send`, `Sync` or `Unpin`, as nothing is known here about the
-            // C++ object.
-            _marker: PhantomData<(*mut u8, PhantomPinned)>,
-        }
-
-        impl Object for $name {}
-
-        $(
-            impl Owned for $name {
-                fn destroy() -> unsafe extern "C" fn(*mut Self) {
-                    shim().$destroy
-                }
-            }
-        )?
-    )*};
-}
-
-// The C++ types and the functions that destroy them. A node map always belongs
-// to another object.
-objects! {
-    Camera: instant_camera_destroy;
-    DeviceInfo: device_info_destroy;
-    GrabResult: grab_result_ptr_destroy;
-    NodeMap;
-    BooleanParameter: boolean_parameter_destroy;
-    IntegerParameter: integer_parameter_destroy;
-    FloatParameter: float_parameter_destroy;
-    EnumParameter: enum_parameter_destroy;
-    CommandParameter: command_parameter_destroy;
-}
-#[cfg(target_os = "windows")]
-objects! {
-    WaitObject: wait_object_destroy;
-}
-
-// SAFETY: these objects are not bound to the thread that created them. Handles
-// are not `Sync`, so only one thread at a time uses an object through them.
-unsafe impl Send for Handle<Camera> {}
-unsafe impl Send for Handle<DeviceInfo> {}
-unsafe impl Send for Handle<GrabResult> {}
-#[cfg(target_os = "windows")]
-unsafe impl Send for Handle<WaitObject> {}
-
-/// A number that C can take as an argument and write as a result.
-pub(crate) trait Scalar: Copy + Default {}
-impl Scalar for c_int {}
-impl Scalar for u32 {}
-impl Scalar for i64 {}
-impl Scalar for u64 {}
-impl Scalar for usize {}
-impl Scalar for f64 {}
-
-// =========================================================================
-// Functions that are the only one of their kind
-// =========================================================================
-
-/// Creates an object that does not come from another one.
-pub(crate) fn create<T: Owned>(
-    op: Op<unsafe extern "C" fn(*mut *mut T) -> CError>,
-) -> PylonResult<Handle<T>> {
-    let mut out = null_mut();
-    // SAFETY: `out` can be written to. On success, it is an object that is ours
-    // to destroy.
-    unsafe {
-        check(op.name, (op.func)(&mut out))?;
-        Ok(Handle(not_null(op.name, out)?))
-    }
-}
-
-#[track_caller]
-pub(crate) fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<Handle<Camera>> {
-    let symbol = "pylon_cabi_create_device_by_ip";
-    let Some(func) = shim().create_device_by_ip else {
-        return Err(PylonError::ShimError(ShimError::SymbolLoadFailed {
-            path: shim().path.clone(),
-            symbol: symbol.to_string(),
-            err_str: "this shim is too old to create a camera by its IP address".to_string(),
-        }));
-    };
-    let ip = CString::new(ip.to_string()).expect("an address has no NUL");
-    let mut out = null_mut();
-    // SAFETY: `ip` is a string and `out` can be written to. On success, `out` is
-    // an object that is ours to destroy.
-    unsafe {
-        check(symbol, func(ip.as_ptr(), &mut out))?;
-        Ok(Handle(not_null(symbol, out)?))
-    }
-}
-
-pub(crate) fn enumerate_devices() -> PylonResult<Vec<Handle<DeviceInfo>>> {
-    let op = op!(tl_factory_enumerate_devices);
-    let mut array = null_mut();
-    let mut len = 0;
-    // SAFETY: `array` and `len` can be written to. On success, `array` has `len`
-    // objects that are ours to destroy, and is itself ours to free. It may be
-    // null if `len` is 0.
-    unsafe {
-        check(op.name, (op.func)(&mut array, &mut len))?;
-        if len > 0 {
-            not_null(op.name, array)?;
-        }
-        // Take all elements before an error can return, so that none is leaked.
-        let devices: Vec<_> = (0..len)
-            .map(|i| not_null(op.name, *array.add(i)).map(Handle))
-            .collect();
-        (shim().pylon_cxx_free_ptr)(array.cast());
-        devices.into_iter().collect()
-    }
-}
-
-impl Camera {
-    /// Lets tokio watch the file descriptor that becomes readable when there is a
-    /// grab result. The caller must drop the returned value before the camera.
-    #[cfg(all(not(target_os = "windows"), feature = "stream"))]
-    pub(crate) fn watch_grab_results(
-        &self,
-    ) -> PylonResult<tokio::io::unix::AsyncFd<std::os::fd::RawFd>> {
-        let fd = self.get(op!(instant_camera_wait_object_fd))?;
-        // SAFETY: the file descriptor belongs to the wait object of the camera.
-        // Pylon keeps the same one open for as long as the camera exists, also
-        // while the camera is closed. The caller promises to drop the `AsyncFd`
-        // before the camera.
-        let watched = unsafe { tokio::io::unix::AsyncFd::register(fd) };
-        Ok(watched.map_err(std::io::Error::from)?)
-    }
-
-    pub(crate) fn is_grabbing(&self) -> bool {
-        // SAFETY: `self` is a valid object.
-        unsafe { (shim().instant_camera_is_grabbing)(self) != 0 }
-    }
-
-    /// Returns whether there was a result.
-    ///
-    /// The old content of `result` is released, so nothing may borrow from it.
-    /// This is why it is a `&mut`.
-    pub(crate) fn retrieve_result(
-        &self,
-        timeout_ms: u32,
-        result: &mut Handle<GrabResult>,
-        timeout_handling: c_int,
-    ) -> PylonResult<bool> {
-        let op = op!(instant_camera_retrieve_result);
-        let mut grabbed = 0;
-        // SAFETY: `self` and `result` are valid objects, `grabbed` can be
-        // written to.
-        unsafe {
-            check(
-                op.name,
-                (op.func)(
-                    self.as_ptr(),
-                    timeout_ms,
-                    result.as_ptr(),
-                    timeout_handling,
-                    &mut grabbed,
-                ),
-            )
-        }?;
-        Ok(grabbed != 0)
-    }
-}
-
-impl GrabResult {
-    pub(crate) fn buffer(&self) -> PylonResult<&[u8]> {
-        let op = op!(grab_result_buffer);
-        let mut data = null();
-        let mut len = 0;
-        // SAFETY: `self` is a valid object, `data` and `len` can be written to.
-        // On success, `data` has `len` bytes and is valid until the result is
-        // destroyed or reused, both of which need it to be no longer borrowed.
-        unsafe {
-            check(op.name, (op.func)(self, &mut data, &mut len))?;
-            if len == 0 {
-                // `data` may be null, which a slice must not be.
-                return Ok(&[]);
-            }
-            not_null(op.name, data.cast_mut())?;
-            Ok(std::slice::from_raw_parts(data, len))
-        }
-    }
-}
-
-impl NodeMap {
-    /// Calls `node_map_load` or `node_map_load_from_string`.
-    pub(crate) fn load(
-        &self,
-        op: Op<unsafe extern "C" fn(*const Self, *const c_char, usize, c_int) -> CError>,
-        arg: &str,
-        validate: bool,
-    ) -> PylonResult<()> {
-        // SAFETY: `self` is a valid object, pointer and length are of a `str`.
-        unsafe {
-            check(
-                op.name,
-                (op.func)(self, arg.as_ptr().cast(), arg.len(), validate.into()),
-            )
-        }
-    }
-
-    pub(crate) fn save(&self, filename: &str) -> PylonResult<()> {
-        let op = op!(node_map_save);
-        // SAFETY: `self` is a valid object, pointer and length are of a `str`.
-        unsafe {
-            check(
-                op.name,
-                (op.func)(self, filename.as_ptr().cast(), filename.len()),
-            )
-        }
-    }
-}
-
-#[cfg(all(target_os = "windows", feature = "stream"))]
-impl WaitObject {
-    /// Returns whether the object was signaled before the timeout.
-    pub(crate) fn wait(&self, timeout_ms: u64) -> PylonResult<bool> {
-        let op = op!(wait_object_wait);
-        let mut signaled = 0;
-        // SAFETY: `self` is a valid object and `signaled` can be written to.
-        unsafe { check(op.name, (op.func)(self, timeout_ms, &mut signaled)) }?;
-        Ok(signaled != 0)
-    }
-}
-
-// =========================================================================
 // Results
 // =========================================================================
 
-/// Turns the return value of the shim function `name` into a result.
+/// Calls the shim function `name`, which `f` does with the pointer it gets.
 ///
 /// # Safety
 ///
-/// `err` must be null or an error message from the shim that was not freed yet.
-unsafe fn check(name: &'static str, err: CError) -> PylonResult<()> {
-    let Some(err) = NonNull::new(err.cast_mut()) else {
+/// `f` must pass the pointer on as the `error` argument, and return the status.
+pub(crate) unsafe fn check(
+    name: &'static str,
+    f: impl FnOnce(ErrorOut) -> Status,
+) -> PylonResult<()> {
+    let mut message = null_mut();
+    let status = f(&mut message);
+    if status == 0 {
         return Ok(());
-    };
+    }
     Err(PylonError::ShimCallFailed {
         op: name,
-        // SAFETY: promised by the caller.
-        err_str: unsafe { take_str(err) },
+        kind: ErrorKind::from_status(status),
+        err_str: match NonNull::new(message) {
+            // SAFETY: a message is a string that is ours to free.
+            Some(message) => unsafe { take_str(message) },
+            None => "no message".to_string(),
+        },
     })
+}
+
+/// As [`check`], for a function that writes a number.
+///
+/// # Safety
+///
+/// As for [`check`]. The first pointer must be passed on as the `out` argument.
+unsafe fn read_number<V: Scalar>(
+    name: &'static str,
+    f: impl FnOnce(*mut V, ErrorOut) -> Status,
+) -> PylonResult<V> {
+    let mut out = V::default();
+    // SAFETY: promised by the caller.
+    unsafe { check(name, |error| f(&mut out, error)) }?;
+    Ok(out)
+}
+
+/// As [`check`], for a function that gives a string.
+///
+/// # Safety
+///
+/// As for [`check`]. The first pointer must be passed on as the `out` argument.
+unsafe fn read_string(
+    name: &'static str,
+    f: impl FnOnce(*mut *mut c_char, ErrorOut) -> Status,
+) -> PylonResult<String> {
+    let mut out = null_mut();
+    // SAFETY: promised by the caller. On success, `out` is ours to free.
+    unsafe {
+        check(name, |error| f(&mut out, error))?;
+        Ok(take_str(not_null(name, out)?))
+    }
+}
+
+/// As [`check`], for a function that gives a list of strings.
+///
+/// # Safety
+///
+/// As for [`check`]. The first two pointers must be passed on as the `out` and
+/// `out_len` arguments.
+unsafe fn read_strings(
+    name: &'static str,
+    f: impl FnOnce(*mut *mut *mut c_char, *mut usize, ErrorOut) -> Status,
+) -> PylonResult<Vec<String>> {
+    let mut array = null_mut();
+    let mut len = 0;
+    // SAFETY: promised by the caller. On success, `array` has `len` strings and
+    // is ours to free.
+    unsafe {
+        check(name, |error| f(&mut array, &mut len, error))?;
+        not_null(name, array)?;
+        let strings = (0..len)
+            .map(|i| CStr::from_ptr(*array.add(i)).to_string_lossy().into_owned())
+            .collect();
+        (shim().free_strings)(array, len);
+        Ok(strings)
+    }
+}
+
+/// As [`check`], for a function that gives an object.
+///
+/// # Safety
+///
+/// As for [`check`]. The first pointer must be passed on as the `out` argument.
+unsafe fn read_object<T: Object>(
+    name: &'static str,
+    f: impl FnOnce(*mut *mut T, ErrorOut) -> Status,
+) -> PylonResult<Handle<T>> {
+    let mut out = null_mut();
+    // SAFETY: promised by the caller. On success, `out` is ours to destroy.
+    unsafe {
+        check(name, |error| f(&mut out, error))?;
+        Ok(Handle(not_null(name, out)?))
+    }
 }
 
 /// Checks a pointer that the shim function `name` returned.
@@ -517,8 +162,549 @@ unsafe fn take_str(ptr: NonNull<c_char>) -> String {
     // SAFETY: promised by the caller.
     unsafe {
         let s = CStr::from_ptr(ptr.as_ptr()).to_string_lossy().into_owned();
-        (shim().pylon_cxx_free_str)(ptr.as_ptr());
+        (shim().free_string)(ptr.as_ptr());
         s
+    }
+}
+
+/// A number that C can take as an argument and write as a result.
+pub(crate) trait Scalar: Copy + Default {}
+impl Scalar for i32 {}
+impl Scalar for u32 {}
+impl Scalar for i64 {}
+impl Scalar for u64 {}
+impl Scalar for usize {}
+impl Scalar for f64 {}
+
+// =========================================================================
+// Objects
+// =========================================================================
+
+/// An object of the shim, which is only ever used behind a pointer.
+///
+/// A reference to one always comes from a [`Handle`]. The types are distinct, so
+/// that the compiler refuses to pass an object to a function meant for another
+/// kind.
+pub(crate) trait Object: Sized {
+    /// The function that destroys an object of this type.
+    fn destroy() -> unsafe extern "C" fn(*mut Self);
+
+    fn as_ptr(&self) -> *mut Self {
+        std::ptr::from_ref(self).cast_mut()
+    }
+
+    /// Calls a function without arguments.
+    fn call(&self, op: Op<unsafe extern "C" fn(*mut Self, ErrorOut) -> Status>) -> PylonResult<()> {
+        // SAFETY: `self` is a valid object.
+        unsafe { check(op.name, |error| (op.func)(self.as_ptr(), error)) }
+    }
+
+    /// Reads a number.
+    fn get<V: Scalar>(
+        &self,
+        op: Op<unsafe extern "C" fn(*const Self, *mut V, ErrorOut) -> Status>,
+    ) -> PylonResult<V> {
+        // SAFETY: `self` is a valid object.
+        unsafe { read_number(op.name, |out, error| (op.func)(self, out, error)) }
+    }
+
+    /// Reads a string.
+    fn get_string(
+        &self,
+        op: Op<unsafe extern "C" fn(*const Self, *mut *mut c_char, ErrorOut) -> Status>,
+    ) -> PylonResult<String> {
+        // SAFETY: `self` is a valid object.
+        unsafe { read_string(op.name, |out, error| (op.func)(self, out, error)) }
+    }
+
+    /// Gets a new object.
+    fn get_object<U: Object>(
+        &self,
+        op: Op<unsafe extern "C" fn(*const Self, *mut *mut U, ErrorOut) -> Status>,
+    ) -> PylonResult<Handle<U>> {
+        // SAFETY: `self` is a valid object.
+        unsafe { read_object(op.name, |out, error| (op.func)(self, out, error)) }
+    }
+}
+
+/// Owns an object of the shim, and destroys it when dropped.
+pub(crate) struct Handle<T: Object>(NonNull<T>);
+
+impl<T: Object> Deref for Handle<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: the object is valid until the handle is dropped.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<T: Object> Drop for Handle<T> {
+    fn drop(&mut self) {
+        // SAFETY: the handle owns the object, and nothing can borrow from the
+        // handle any more.
+        unsafe { T::destroy()(self.0.as_ptr()) }
+    }
+}
+
+macro_rules! objects {
+    ($($name:ident: $destroy:ident;)*) => {$(
+        #[repr(C)]
+        pub(crate) struct $name {
+            _opaque: [u8; 0],
+            // Not `Send`, `Sync` or `Unpin`, as nothing is known here about the
+            // C++ object.
+            _marker: PhantomData<(*mut u8, PhantomPinned)>,
+        }
+
+        impl Object for $name {
+            fn destroy() -> unsafe extern "C" fn(*mut Self) {
+                shim().$destroy
+            }
+        }
+    )*};
+}
+
+objects! {
+    Camera: camera_destroy;
+    DeviceInfo: device_info_destroy;
+    GrabResult: grab_result_destroy;
+    WaitObject: wait_object_destroy;
+}
+
+// SAFETY: these objects can be used from any thread. Handles are not `Sync`, so
+// only one thread at a time uses an object through them.
+unsafe impl Send for Handle<Camera> {}
+unsafe impl Send for Handle<DeviceInfo> {}
+unsafe impl Send for Handle<GrabResult> {}
+unsafe impl Send for Handle<WaitObject> {}
+
+/// Creates an object that does not come from another one.
+pub(crate) fn create<T: Object>(
+    op: Op<unsafe extern "C" fn(*mut *mut T, ErrorOut) -> Status>,
+) -> PylonResult<Handle<T>> {
+    // SAFETY: the function has no other arguments.
+    unsafe { read_object(op.name, |out, error| (op.func)(out, error)) }
+}
+
+pub(crate) fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<Handle<Camera>> {
+    let op = op!(create_device_by_ip);
+    let ip = ip.to_string();
+    // SAFETY: `ip` is valid for its length during the call. On success, the
+    // object is ours to destroy.
+    unsafe {
+        read_object(op.name, |out, error| {
+            (op.func)(ip.as_ptr().cast(), ip.len(), out, error)
+        })
+    }
+}
+
+pub(crate) fn enumerate_devices() -> PylonResult<Vec<Handle<DeviceInfo>>> {
+    let op = op!(enumerate_devices);
+    let mut list = null_mut();
+    let mut len = 0;
+    // SAFETY: on success, `list` has `len` objects that are ours to destroy, and
+    // is itself ours to free.
+    unsafe {
+        check(op.name, |error| (op.func)(&mut list, &mut len, error))?;
+        not_null(op.name, list)?;
+        // Take all elements before an error can return, so that none is leaked.
+        let devices: Vec<_> = (0..len)
+            .map(|i| not_null(op.name, *list.add(i)).map(Handle))
+            .collect();
+        (shim().free_device_list)(list);
+        devices.into_iter().collect()
+    }
+}
+
+impl DeviceInfo {
+    pub(crate) fn property_names(&self) -> PylonResult<Vec<String>> {
+        let op = op!(device_info_get_property_names);
+        // SAFETY: `self` is a valid object.
+        unsafe { read_strings(op.name, |out, len, error| (op.func)(self, out, len, error)) }
+    }
+
+    pub(crate) fn property_value(&self, name: &str) -> PylonResult<String> {
+        let op = op!(device_info_get_property_value);
+        // SAFETY: `self` is a valid object, pointer and length are of a `str`.
+        unsafe {
+            read_string(op.name, |out, error| {
+                (op.func)(self, name.as_ptr().cast(), name.len(), out, error)
+            })
+        }
+    }
+}
+
+impl Camera {
+    pub(crate) fn is_grabbing(&self) -> bool {
+        // SAFETY: `self` is a valid object.
+        unsafe { (shim().camera_is_grabbing)(self) != 0 }
+    }
+
+    /// Starts grabbing. There is no limit if `max_images` is negative.
+    pub(crate) fn start_grabbing(&self, max_images: i64, strategy: i32) -> PylonResult<()> {
+        let op = op!(camera_start_grabbing);
+        // SAFETY: `self` is a valid object.
+        unsafe {
+            check(op.name, |error| {
+                (op.func)(self.as_ptr(), max_images, strategy, error)
+            })
+        }
+    }
+
+    /// Gets a wait object that is signaled while a grab result is available.
+    #[cfg(any(unix, feature = "stream"))]
+    pub(crate) fn grab_result_wait_object(&self) -> PylonResult<Handle<WaitObject>> {
+        let op = op!(camera_get_wait_object);
+        // SAFETY: `self` is a valid object.
+        unsafe { read_object(op.name, |out, error| (op.func)(self, 0, out, error)) }
+    }
+}
+
+/// Owns a camera, and lets only one thread at a time retrieve results from it.
+pub(crate) struct CameraHandle {
+    camera: Handle<Camera>,
+    retrieving: Mutex<()>,
+}
+
+impl From<Handle<Camera>> for CameraHandle {
+    fn from(camera: Handle<Camera>) -> Self {
+        CameraHandle {
+            camera,
+            retrieving: Mutex::new(()),
+        }
+    }
+}
+
+impl Deref for CameraHandle {
+    type Target = Camera;
+
+    fn deref(&self) -> &Camera {
+        &self.camera
+    }
+}
+
+impl CameraHandle {
+    /// Returns whether there was a result.
+    ///
+    /// The old content of `result` is released, so nothing may borrow from it.
+    /// This is why it is a `&mut`.
+    pub(crate) fn retrieve_result(
+        &self,
+        timeout_ms: u32,
+        result: &mut Handle<GrabResult>,
+        fail_on_timeout: bool,
+    ) -> PylonResult<bool> {
+        let _retrieving = match self.retrieving.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(PylonError::RetrieveInProgress),
+        };
+        let op = op!(camera_retrieve_result);
+        // SAFETY: the camera and `result` are valid objects. No other thread is in
+        // this function for this camera, because of the lock.
+        let grabbed = unsafe {
+            read_number(op.name, |out, error| {
+                (op.func)(
+                    self.as_ptr(),
+                    result.as_ptr(),
+                    timeout_ms,
+                    fail_on_timeout.into(),
+                    out,
+                    error,
+                )
+            })
+        }?;
+        Ok(grabbed != 0)
+    }
+}
+
+impl WaitObject {
+    /// Returns whether the object was signaled before the timeout.
+    #[cfg(all(windows, feature = "stream"))]
+    pub(crate) fn wait(&self, timeout_ms: u32) -> PylonResult<bool> {
+        let op = op!(wait_object_wait);
+        // SAFETY: `self` is a valid object.
+        let signaled = unsafe {
+            read_number(op.name, |out, error| {
+                (op.func)(self, timeout_ms, out, error)
+            })
+        }?;
+        Ok(signaled != 0)
+    }
+
+    /// Returns a new file descriptor that is readable while the object is
+    /// signaled.
+    #[cfg(unix)]
+    pub(crate) fn dup_fd(&self) -> PylonResult<std::os::fd::OwnedFd> {
+        use std::os::fd::FromRawFd;
+
+        let Some(func) = shim().wait_object_dup_fd else {
+            return Err(crate::ShimError::MissingFunction {
+                path: shim().path.clone(),
+                function: "wait_object_dup_fd",
+            }
+            .into());
+        };
+        // SAFETY: `self` is a valid object. On success, the file descriptor is
+        // ours to close.
+        unsafe {
+            let fd = read_number("wait_object_dup_fd", |out, error| func(self, out, error))?;
+            Ok(std::os::fd::OwnedFd::from_raw_fd(fd))
+        }
+    }
+}
+
+/// Lets the current tokio runtime watch when `fd` is readable.
+#[cfg(all(unix, feature = "stream"))]
+pub(crate) fn watch(
+    fd: std::os::fd::OwnedFd,
+) -> PylonResult<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>> {
+    use tokio::io::{Interest, unix::AsyncFd};
+
+    // SAFETY: an `OwnedFd` is always the same file descriptor and keeps it open
+    // until it is dropped.
+    let watched = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) };
+    Ok(watched.map_err(std::io::Error::from)?)
+}
+
+impl GrabResult {
+    pub(crate) fn buffer(&self) -> PylonResult<&[u8]> {
+        let op = op!(grab_result_buffer);
+        let mut data = null();
+        let mut len = 0;
+        // SAFETY: `self` is a valid object. On success, `data` has `len` bytes and
+        // is valid until the result is destroyed or reused, both of which need it
+        // to be no longer borrowed.
+        unsafe {
+            check(op.name, |error| (op.func)(self, &mut data, &mut len, error))?;
+            // pylon computes `len` from the size and format of the image.
+            if len > self.get(op!(grab_result_buffer_size))? {
+                return Err(PylonError::InvalidShimOutput {
+                    op: op.name,
+                    detail: "the image is larger than its buffer".to_string(),
+                });
+            }
+            if len == 0 {
+                // `data` may be null, which a slice must not be.
+                return Ok(&[]);
+            }
+            not_null(op.name, data.cast_mut())?;
+            Ok(std::slice::from_raw_parts(data, len))
+        }
+    }
+}
+
+// =========================================================================
+// Node maps and nodes
+// =========================================================================
+
+/// Names a node map in a call to the shim, see `struct pylon_node_map`.
+#[repr(C)]
+pub(crate) struct NodeMap {
+    camera: *const Camera,
+    grab_result: *const GrabResult,
+    which: i32,
+}
+
+/// The node maps of a camera, `PYLON_NODE_MAP_*`.
+#[derive(Clone, Copy)]
+pub(crate) enum CameraNodeMap {
+    Device = 0,
+    TransportLayer = 1,
+    StreamGrabber = 2,
+    EventGrabber = 3,
+    InstantCamera = 4,
+}
+
+/// A node map, which borrows the object that it belongs to.
+#[derive(Clone, Copy)]
+pub(crate) enum NodeMapRef<'a> {
+    Camera(&'a Camera, CameraNodeMap),
+    ChunkData(&'a GrabResult),
+}
+
+impl<'a> NodeMapRef<'a> {
+    fn raw(&self) -> NodeMap {
+        match *self {
+            NodeMapRef::Camera(camera, which) => NodeMap {
+                camera,
+                grab_result: null(),
+                which: which as i32,
+            },
+            NodeMapRef::ChunkData(grab_result) => NodeMap {
+                camera: null(),
+                grab_result,
+                which: 0,
+            },
+        }
+    }
+
+    pub(crate) fn node(&self, name: &str) -> Node<'a> {
+        Node {
+            map: *self,
+            name: name.to_string(),
+        }
+    }
+
+    /// Calls `node_map_load` or `node_map_load_from_string`.
+    pub(crate) fn load(
+        &self,
+        op: Op<unsafe extern "C" fn(*const NodeMap, *const c_char, usize, i32, ErrorOut) -> Status>,
+        arg: &str,
+        validate: bool,
+    ) -> PylonResult<()> {
+        // SAFETY: the node map is one of a valid object, pointer and length are
+        // of a `str`.
+        unsafe {
+            check(op.name, |error| {
+                (op.func)(
+                    &self.raw(),
+                    arg.as_ptr().cast(),
+                    arg.len(),
+                    validate.into(),
+                    error,
+                )
+            })
+        }
+    }
+
+    pub(crate) fn save(&self, filename: &str) -> PylonResult<()> {
+        let op = op!(node_map_save);
+        // SAFETY: as in `load`.
+        unsafe {
+            check(op.name, |error| {
+                (op.func)(&self.raw(), filename.as_ptr().cast(), filename.len(), error)
+            })
+        }
+    }
+
+    pub(crate) fn save_to_string(&self) -> PylonResult<String> {
+        let op = op!(node_map_save_to_string);
+        // SAFETY: the node map is one of a valid object.
+        unsafe { read_string(op.name, |out, error| (op.func)(&self.raw(), out, error)) }
+    }
+}
+
+/// The types of nodes, `PYLON_NODE_*`.
+#[derive(Clone, Copy)]
+pub(crate) enum NodeType {
+    Boolean = 0,
+    Integer = 1,
+    Float = 2,
+    Enum = 3,
+    Command = 4,
+    String = 5,
+}
+
+/// A node, by its name. It need not exist, as pylon looks it up in every call.
+#[derive(Clone)]
+pub(crate) struct Node<'a> {
+    map: NodeMapRef<'a>,
+    pub(crate) name: String,
+}
+
+impl Node<'_> {
+    /// Calls `f` with the arguments that name this node. They are valid until
+    /// `f` returns.
+    fn with_raw<R>(&self, f: impl FnOnce(*const NodeMap, *const c_char, usize) -> R) -> R {
+        f(&self.map.raw(), self.name.as_ptr().cast(), self.name.len())
+    }
+
+    /// Reads a number.
+    pub(crate) fn get<V: Scalar>(
+        &self,
+        op: Op<
+            unsafe extern "C" fn(*const NodeMap, *const c_char, usize, *mut V, ErrorOut) -> Status,
+        >,
+    ) -> PylonResult<V> {
+        self.with_raw(|map, name, len| {
+            // SAFETY: the first three arguments name a node.
+            unsafe { read_number(op.name, |out, error| (op.func)(map, name, len, out, error)) }
+        })
+    }
+
+    /// Reads a string.
+    pub(crate) fn get_string(
+        &self,
+        op: Op<
+            unsafe extern "C" fn(
+                *const NodeMap,
+                *const c_char,
+                usize,
+                *mut *mut c_char,
+                ErrorOut,
+            ) -> Status,
+        >,
+    ) -> PylonResult<String> {
+        self.with_raw(|map, name, len| {
+            // SAFETY: the first three arguments name a node.
+            unsafe { read_string(op.name, |out, error| (op.func)(map, name, len, out, error)) }
+        })
+    }
+
+    /// Calls a function with a number, which most write to the node.
+    pub(crate) fn set<V: Scalar>(
+        &self,
+        op: Op<unsafe extern "C" fn(*const NodeMap, *const c_char, usize, V, ErrorOut) -> Status>,
+        value: V,
+    ) -> PylonResult<()> {
+        self.with_raw(|map, name, len| {
+            // SAFETY: the first three arguments name a node.
+            unsafe { check(op.name, |error| (op.func)(map, name, len, value, error)) }
+        })
+    }
+
+    /// Writes a string.
+    pub(crate) fn set_string(
+        &self,
+        op: Op<
+            unsafe extern "C" fn(
+                *const NodeMap,
+                *const c_char,
+                usize,
+                *const c_char,
+                usize,
+                ErrorOut,
+            ) -> Status,
+        >,
+        value: &str,
+    ) -> PylonResult<()> {
+        self.with_raw(|map, name, len| {
+            // SAFETY: the first three arguments name a node, pointer and length
+            // are of a `str`.
+            unsafe {
+                check(op.name, |error| {
+                    (op.func)(map, name, len, value.as_ptr().cast(), value.len(), error)
+                })
+            }
+        })
+    }
+
+    pub(crate) fn settable_values(&self) -> PylonResult<Vec<String>> {
+        let op = op!(enum_node_get_settable_values);
+        self.with_raw(|map, name, len| {
+            // SAFETY: the first three arguments name a node.
+            unsafe {
+                read_strings(op.name, |out, out_len, error| {
+                    (op.func)(map, name, len, out, out_len, error)
+                })
+            }
+        })
+    }
+
+    /// Returns whether the node is readable and whether it is writable.
+    pub(crate) fn access(&self, node_type: NodeType) -> PylonResult<(bool, bool)> {
+        let op = op!(node_get_access);
+        let bits = self.with_raw(|map, name, len| {
+            // SAFETY: the first three arguments name a node.
+            unsafe {
+                read_number(op.name, |out, error| {
+                    (op.func)(map, name, len, node_type as i32, out, error)
+                })
+            }
+        })?;
+        Ok((bits & 1 != 0, bits & 2 != 0))
     }
 }
 
@@ -529,24 +715,15 @@ mod tests {
     /// A null pointer from a shim that reports success is an error.
     #[test]
     fn null_output_is_an_error() {
-        unsafe extern "C" fn returns_null<T>(_: *const NodeMap, _: *mut T) -> CError {
-            null()
-        }
-        fn op<T>() -> Op<unsafe extern "C" fn(*const NodeMap, *mut T) -> CError> {
-            Op {
-                name: "test_op",
-                func: returns_null,
-            }
-        }
-        let object = NodeMap {
-            _opaque: [],
-            _marker: PhantomData,
+        // SAFETY: nothing is called.
+        let errors = unsafe {
+            [
+                read_string("test_op", |_, _| 0).err(),
+                read_strings("test_op", |_, _, _| 0).err(),
+                read_object::<DeviceInfo>("test_op", |_, _| 0).err(),
+            ]
         };
-        for err in [
-            object.get_string(op()).err(),
-            object.get_object::<DeviceInfo>(op()).err(),
-            object.get_ref::<NodeMap>(op()).err(),
-        ] {
+        for err in errors {
             assert!(
                 matches!(
                     err,
@@ -555,5 +732,14 @@ mod tests {
                 "{err:?}"
             );
         }
+    }
+
+    /// The shim gives no message if there is no memory for it. The status alone
+    /// says that it is an error.
+    #[test]
+    fn error_without_a_message_is_an_error() {
+        // SAFETY: nothing is called.
+        let err = unsafe { check("test_op", |_| 2) }.unwrap_err();
+        assert_eq!(err.kind(), Some(ErrorKind::OutOfMemory));
     }
 }

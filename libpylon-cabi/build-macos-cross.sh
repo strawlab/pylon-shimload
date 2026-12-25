@@ -1,13 +1,13 @@
 #!/bin/sh
-# Cross-compiles a universal libpylon-cabi.dylib for macOS (aarch64 and
-# x86_64) on Linux with clang and lld. Used by Dockerfile.macos; see there for
+# Cross-compiles a universal libpylon-cabi.ABI.dylib, where ABI is the ABI
+# version, for macOS (aarch64 and x86_64) on Linux with clang and lld. Used by Dockerfile.macos; see there for
 # the inputs.
 #
-# usage: build-macos-cross.sh PYLON_FW MACOS_SDK OUT_DYLIB
+# usage: build-macos-cross.sh PYLON_FW MACOS_SDK OUT_DIR
 #
 #   PYLON_FW   pylon.framework, as installed in /Library/Frameworks on macOS
 #   MACOS_SDK  a macOS SDK (MacOSX.sdk)
-#   OUT_DYLIB  the file to write
+#   OUT_DIR    the directory to write the file to
 #
 # Environment: SOURCE_ID (the source revision recorded in the shim), CLANGXX
 # (the compiler to use; it must be able to find lld), LLVM_LIPO (the tool that
@@ -16,7 +16,7 @@ set -eu
 
 PYLON_FW="$1"
 MACOS_SDK="$2"
-OUT="$3"
+OUT_DIR="$3"
 HERE="$(dirname "$0")"
 SOURCE_ID="${SOURCE_ID:-unknown}"
 CLANGXX="${CLANGXX:-clang++}"
@@ -25,10 +25,14 @@ LLVM_LIPO="${LLVM_LIPO:-llvm-lipo}"
 # architectures.
 MACOS_MIN="${MACOS_MIN:-12.0}"
 
-# The ABI version is the major version in the install name. It is read from
-# the header so that the two cannot drift apart.
+# The ABI version is part of the file name, which is also the install name, so
+# that shims of several ABI versions can be installed side by side. The crate
+# looks for this name by default. The version is read from the header so that the
+# two cannot drift apart.
 ABI="$(sed -n 's/^#define PYLON_CABI_VERSION *//p' "$HERE/include/libpylon-cabi.h")"
 test -n "$ABI"
+mkdir -p "$OUT_DIR"
+NAME="libpylon-cabi.$ABI.dylib"
 
 # These flags follow the Darwin branch of the Makefile.
 #
@@ -50,19 +54,18 @@ test -n "$ABI"
 # Each part is written under the name of the final file, because lld records
 # the file name in the signature.
 TMP="$(mktemp -d)"
-NAME="$(basename "$OUT")"
 for ARCH in arm64 x86_64; do
 mkdir "$TMP/$ARCH"
 "$CLANGXX" --target="$ARCH-apple-macos$MACOS_MIN" \
     -isysroot "$MACOS_SDK" \
-    -std=c++14 -fPIC -O2 -Wall \
+    -std=c++14 -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden \
     "-DPYLON_CABI_SOURCE_ID=\"$SOURCE_ID\"" \
     -iframework "$PYLON_FW/.." \
     -isystem "$PYLON_FW/Headers/GenICam" \
     -I"$HERE/include" \
     -dynamiclib \
     -fuse-ld=lld \
-    -install_name "@rpath/libpylon-cabi.$ABI.dylib" \
+    -install_name "@rpath/$NAME" \
     -L"$PYLON_FW/Libraries" \
     -Wl,-rpath,/Library/Frameworks/pylon.framework/.. \
     -lpylonbase \
@@ -73,4 +76,4 @@ mkdir "$TMP/$ARCH"
     "$HERE/src/libpylon-cabi.cc"
 done
 
-"$LLVM_LIPO" -create "$TMP/arm64/$NAME" "$TMP/x86_64/$NAME" -output "$OUT"
+"$LLVM_LIPO" -create "$TMP/arm64/$NAME" "$TMP/x86_64/$NAME" -output "$OUT_DIR/$NAME"

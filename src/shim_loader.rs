@@ -1,245 +1,31 @@
-/* Loads the shim shared library at runtime and resolves the
- * exported API table eagerly.  The shim is loaded once and lives for the
- * lifetime of the process.
- *
- * Symbol names mirror the C interface in include/pylon-cxx-shim.h.
- */
+//! Loads the shim library when it is first needed. It is loaded once, and then
+//! stays loaded until the process ends.
 
 use std::error::Error as _;
-use std::ffi::{OsString, c_char, c_int, c_void};
+use std::ffi::{OsString, c_char};
+use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::ffi::{self, CError};
+use crate::shim_api::ShimApi;
 use crate::{EXPECTED_CABI_VERSION, PylonError, ShimError};
 
-/// All function pointers resolved from the shim.  These are called through the
-/// wrappers in [`crate::ffi`].
-///
-/// This must match `struct pylon_cabi_api` in the C header, where every C++
-/// object is a `void *`.  Here each kind of object has its own type.
-///
-/// The first two fields are the same in every ABI version.
-#[repr(C)]
-pub(crate) struct ShimApi {
-    pub abi_version: u32,
-    pub struct_size: u32,
-
-    // --- memory ---
-    pub pylon_cxx_free_str: unsafe extern "C" fn(*mut c_char),
-    pub pylon_cxx_free_ptr: unsafe extern "C" fn(*mut c_void),
-
-    // --- lifecycle ---
-    pub pylon_initialize: unsafe extern "C" fn(),
-    pub pylon_terminate: unsafe extern "C" fn(c_int),
-    pub pylon_get_version: unsafe extern "C" fn(*mut u32, *mut u32, *mut u32, *mut u32),
-
-    // --- TlFactory ---
-    pub tl_factory_create_first_device: unsafe extern "C" fn(*mut *mut ffi::Camera) -> CError,
-    pub tl_factory_create_device:
-        unsafe extern "C" fn(*const ffi::DeviceInfo, *mut *mut ffi::Camera) -> CError,
-    pub tl_factory_enumerate_devices:
-        unsafe extern "C" fn(*mut *mut *mut ffi::DeviceInfo, *mut usize) -> CError,
-
-    // --- CInstantCamera ---
-    pub instant_camera_destroy: unsafe extern "C" fn(*mut ffi::Camera),
-    pub instant_camera_get_device_info:
-        unsafe extern "C" fn(*const ffi::Camera, *mut *mut ffi::DeviceInfo) -> CError,
-    pub instant_camera_open: unsafe extern "C" fn(*mut ffi::Camera) -> CError,
-    pub instant_camera_is_open: unsafe extern "C" fn(*const ffi::Camera, *mut c_int) -> CError,
-    pub instant_camera_close: unsafe extern "C" fn(*mut ffi::Camera) -> CError,
-    pub instant_camera_start_grabbing: unsafe extern "C" fn(*mut ffi::Camera) -> CError,
-    pub instant_camera_stop_grabbing: unsafe extern "C" fn(*mut ffi::Camera) -> CError,
-    pub instant_camera_is_grabbing: unsafe extern "C" fn(*const ffi::Camera) -> c_int,
-    pub instant_camera_start_grabbing_with_strategy:
-        unsafe extern "C" fn(*mut ffi::Camera, c_int) -> CError,
-    pub instant_camera_start_grabbing_with_count:
-        unsafe extern "C" fn(*mut ffi::Camera, u32) -> CError,
-    pub instant_camera_start_grabbing_with_count_and_strategy:
-        unsafe extern "C" fn(*mut ffi::Camera, u32, c_int) -> CError,
-    pub instant_camera_retrieve_result: unsafe extern "C" fn(
-        *mut ffi::Camera,
-        u32,
-        *mut ffi::GrabResult,
-        c_int,
-        *mut c_int,
-    ) -> CError,
-    pub instant_camera_get_node_map:
-        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
-    pub instant_camera_get_tl_node_map:
-        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
-    pub instant_camera_get_stream_grabber_node_map:
-        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
-    pub instant_camera_get_event_grabber_node_map:
-        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
-    pub instant_camera_get_instant_camera_node_map:
-        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
-    // Present on all non-Windows platforms regardless of the `stream` feature —
-    // this field must always be included to match the C ABI struct layout.
-    #[cfg(not(target_os = "windows"))]
-    pub instant_camera_wait_object_fd:
-        unsafe extern "C" fn(*const ffi::Camera, *mut c_int) -> CError,
-    // Present on Windows regardless of the `stream` feature — same reason.
-    #[cfg(target_os = "windows")]
-    pub instant_camera_wait_object:
-        unsafe extern "C" fn(*const ffi::Camera, *mut *mut ffi::WaitObject) -> CError,
-
-    // --- NodeMap ---
-    pub node_map_load:
-        unsafe extern "C" fn(*const ffi::NodeMap, *const c_char, usize, c_int) -> CError,
-    pub node_map_save: unsafe extern "C" fn(*const ffi::NodeMap, *const c_char, usize) -> CError,
-    pub node_map_load_from_string:
-        unsafe extern "C" fn(*const ffi::NodeMap, *const c_char, usize, c_int) -> CError,
-    pub node_map_save_to_string:
-        unsafe extern "C" fn(*const ffi::NodeMap, *mut *mut c_char) -> CError,
-    pub node_map_get_boolean_parameter: unsafe extern "C" fn(
-        *const ffi::NodeMap,
-        *const c_char,
-        usize,
-        *mut *mut ffi::BooleanParameter,
-    ) -> CError,
-    pub node_map_get_integer_parameter: unsafe extern "C" fn(
-        *const ffi::NodeMap,
-        *const c_char,
-        usize,
-        *mut *mut ffi::IntegerParameter,
-    ) -> CError,
-    pub node_map_get_float_parameter: unsafe extern "C" fn(
-        *const ffi::NodeMap,
-        *const c_char,
-        usize,
-        *mut *mut ffi::FloatParameter,
-    ) -> CError,
-    pub node_map_get_enum_parameter: unsafe extern "C" fn(
-        *const ffi::NodeMap,
-        *const c_char,
-        usize,
-        *mut *mut ffi::EnumParameter,
-    ) -> CError,
-    pub node_map_get_command_parameter: unsafe extern "C" fn(
-        *const ffi::NodeMap,
-        *const c_char,
-        usize,
-        *mut *mut ffi::CommandParameter,
-    ) -> CError,
-
-    // --- CBooleanParameter ---
-    pub boolean_parameter_destroy: unsafe extern "C" fn(*mut ffi::BooleanParameter),
-    pub boolean_node_get_value:
-        unsafe extern "C" fn(*const ffi::BooleanParameter, *mut c_int) -> CError,
-    pub boolean_node_set_value: unsafe extern "C" fn(*mut ffi::BooleanParameter, c_int) -> CError,
-
-    // --- CIntegerParameter ---
-    pub integer_parameter_destroy: unsafe extern "C" fn(*mut ffi::IntegerParameter),
-    pub integer_node_get_unit:
-        unsafe extern "C" fn(*const ffi::IntegerParameter, *mut *mut c_char) -> CError,
-    pub integer_node_get_value:
-        unsafe extern "C" fn(*const ffi::IntegerParameter, *mut i64) -> CError,
-    pub integer_node_get_min:
-        unsafe extern "C" fn(*const ffi::IntegerParameter, *mut i64) -> CError,
-    pub integer_node_get_max:
-        unsafe extern "C" fn(*const ffi::IntegerParameter, *mut i64) -> CError,
-    pub integer_node_set_value: unsafe extern "C" fn(*mut ffi::IntegerParameter, i64) -> CError,
-
-    // --- CFloatParameter ---
-    pub float_parameter_destroy: unsafe extern "C" fn(*mut ffi::FloatParameter),
-    pub float_node_get_unit:
-        unsafe extern "C" fn(*const ffi::FloatParameter, *mut *mut c_char) -> CError,
-    pub float_node_get_value: unsafe extern "C" fn(*const ffi::FloatParameter, *mut f64) -> CError,
-    pub float_node_get_min: unsafe extern "C" fn(*const ffi::FloatParameter, *mut f64) -> CError,
-    pub float_node_get_max: unsafe extern "C" fn(*const ffi::FloatParameter, *mut f64) -> CError,
-    pub float_node_set_value: unsafe extern "C" fn(*mut ffi::FloatParameter, f64) -> CError,
-
-    // --- CEnumParameter ---
-    pub enum_parameter_destroy: unsafe extern "C" fn(*mut ffi::EnumParameter),
-    pub enum_node_get_value:
-        unsafe extern "C" fn(*const ffi::EnumParameter, *mut *mut c_char) -> CError,
-    pub enum_node_settable_values: unsafe extern "C" fn(
-        *const ffi::EnumParameter,
-        *mut *mut *mut c_char,
-        *mut usize,
-    ) -> CError,
-    pub enum_node_free_settable_values: unsafe extern "C" fn(*mut *mut c_char, usize),
-    pub enum_node_set_value:
-        unsafe extern "C" fn(*mut ffi::EnumParameter, *const c_char, usize) -> CError,
-
-    // --- CCommandParameter ---
-    pub command_parameter_destroy: unsafe extern "C" fn(*mut ffi::CommandParameter),
-    pub command_node_execute: unsafe extern "C" fn(*mut ffi::CommandParameter, c_int) -> CError,
-
-    // --- CGrabResultPtr ---
-    pub new_grab_result_ptr: unsafe extern "C" fn(*mut *mut ffi::GrabResult) -> CError,
-    pub grab_result_ptr_destroy: unsafe extern "C" fn(*mut ffi::GrabResult),
-    pub grab_result_grab_succeeded:
-        unsafe extern "C" fn(*const ffi::GrabResult, *mut c_int) -> CError,
-    pub grab_result_error_description:
-        unsafe extern "C" fn(*const ffi::GrabResult, *mut *mut c_char) -> CError,
-    pub grab_result_error_code: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_width: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_height: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_offset_x: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_offset_y: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_padding_x: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_padding_y: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_buffer:
-        unsafe extern "C" fn(*const ffi::GrabResult, *mut *const u8, *mut usize) -> CError,
-    pub grab_result_payload_size: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_buffer_size: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_block_id: unsafe extern "C" fn(*const ffi::GrabResult, *mut u64) -> CError,
-    pub grab_result_time_stamp: unsafe extern "C" fn(*const ffi::GrabResult, *mut u64) -> CError,
-    pub grab_result_stride: unsafe extern "C" fn(*const ffi::GrabResult, *mut usize) -> CError,
-    pub grab_result_image_size: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
-    pub grab_result_get_chunk_data_node_map:
-        unsafe extern "C" fn(*const ffi::GrabResult, *mut *const ffi::NodeMap) -> CError,
-
-    // --- CDeviceInfo ---
-    pub device_info_destroy: unsafe extern "C" fn(*mut ffi::DeviceInfo),
-    pub device_info_clone:
-        unsafe extern "C" fn(*const ffi::DeviceInfo, *mut *mut ffi::DeviceInfo) -> CError,
-    pub device_info_get_property_names:
-        unsafe extern "C" fn(*const ffi::DeviceInfo, *mut *mut *mut c_char, *mut usize) -> CError,
-    pub device_info_free_property_names: unsafe extern "C" fn(*mut *mut c_char, usize),
-    pub device_info_get_property_value: unsafe extern "C" fn(
-        *const ffi::DeviceInfo,
-        *const c_char,
-        usize,
-        *mut *mut c_char,
-    ) -> CError,
-    pub device_info_get_model_name:
-        unsafe extern "C" fn(*const ffi::DeviceInfo, *mut *mut c_char) -> CError,
-
-    // --- WaitObject (Windows) ---
-    // Always present on Windows to match the C ABI layout.
-    #[cfg(target_os = "windows")]
-    pub wait_object_destroy: unsafe extern "C" fn(*mut ffi::WaitObject),
-    #[cfg(target_os = "windows")]
-    pub wait_object_wait: unsafe extern "C" fn(*const ffi::WaitObject, u64, *mut c_int) -> CError,
-}
-
-pub(crate) type CreateDeviceByIp =
-    unsafe extern "C" fn(*const c_char, *mut *mut ffi::Camera) -> CError;
-
 pub(crate) struct Shim {
-    api: &'static ShimApi,
+    api: ShimApi,
     /// The path or library name the shim was loaded with.
     pub(crate) path: OsString,
-    /// The shim's build-info string, if the shim has one.
-    pub(crate) build_info: Option<String>,
-    /// Not in the API table, and missing in shims built before crate 0.1.3.
-    pub(crate) create_device_by_ip: Option<CreateDeviceByIp>,
-    _lib: libloading::Library, // kept alive for the lifetime of all fn pointers
+    /// The shim's description of its own build.
+    pub(crate) build_info: String,
+    /// Kept loaded, as `api` has pointers to its functions.
+    _lib: libloading::Library,
 }
 
 impl std::ops::Deref for Shim {
     type Target = ShimApi;
 
     fn deref(&self) -> &Self::Target {
-        self.api
+        &self.api
     }
 }
-
-// SAFETY: all fn pointers come from a Library that lives for 'static.
-unsafe impl Send for Shim {}
-unsafe impl Sync for Shim {}
 
 static SHIM: OnceLock<Shim> = OnceLock::new();
 
@@ -287,11 +73,22 @@ pub(crate) fn shim_path() -> OsString {
 
 /// The rule for which shim library is loaded.
 fn choose_path(env_path: Option<OsString>, default_path: Option<OsString>) -> OsString {
-    // The last resort has the platform's prefix and suffix, e.g.
-    // `libpylon-cabi.so` on Linux and `pylon-cabi.dll` on Windows.
     env_path
         .or(default_path)
-        .unwrap_or_else(|| libloading::library_filename("pylon-cabi"))
+        .unwrap_or_else(|| default_library_name().into())
+}
+
+/// The name under which the shim is installed, which has the ABI version in it.
+/// Shims for several versions of this crate can then be installed side by side.
+/// The build in `libpylon-cabi` uses the same names.
+fn default_library_name() -> String {
+    if cfg!(windows) {
+        format!("pylon-cabi-{EXPECTED_CABI_VERSION}.dll")
+    } else if cfg!(target_vendor = "apple") {
+        format!("libpylon-cabi.{EXPECTED_CABI_VERSION}.dylib")
+    } else {
+        format!("libpylon-cabi.so.{EXPECTED_CABI_VERSION}")
+    }
 }
 
 /// Describe a failure to open the shim library at `path`.
@@ -321,63 +118,72 @@ fn open_error(path: &std::ffi::OsStr, err: libloading::Error) -> PylonError {
 /// The entry point of the shim. It has this name in every ABI version.
 const GET_API: &str = "pylon_shim_get_api";
 
-/// Loads the shim library and resolves all symbols, returning an error if any step fails.
+/// The function that describes the build of the shim. It has this name and type
+/// in every ABI version, but the first shims of version 1 do not have it.
+const BUILD_INFO: &str = "pylon_cabi_build_info";
+
+/// Loads the shim library, and checks that this crate can use it.
 fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
     let path = choose_path(std::env::var_os("PYLON_CABI"), default_path);
-    let path_ref = path.as_os_str();
 
     // SAFETY: we are loading a shared library that the maintainer has
     // published.  The caller is responsible for providing a valid path.
-    let lib =
-        unsafe { libloading::Library::new(path_ref) }.map_err(|err| open_error(path_ref, err))?;
-    // SAFETY: this symbol has the same type in every ABI version.
-    let get_api =
-        unsafe { lib.get::<unsafe extern "C" fn() -> *const ShimApi>(GET_API) }.map_err(|err| {
-            ShimError::SymbolLoadFailed {
-                path: path.clone(),
-                symbol: GET_API.to_string(),
-                err_str: err.source().unwrap_or(&err).to_string(),
-            }
-        })?;
-    let build_info = read_build_info(&lib);
+    let lib = unsafe { libloading::Library::new(&path) }.map_err(|err| open_error(&path, err))?;
+    let symbol_error = |symbol: &str, err: libloading::Error| ShimError::SymbolLoadFailed {
+        path: path.clone(),
+        symbol: symbol.to_string(),
+        err_str: err.source().unwrap_or(&err).to_string(),
+    };
 
-    // SAFETY: the function has no preconditions.
-    let api = unsafe { get_api() };
+    // SAFETY: this symbol has the same type in every ABI version. The function
+    // has no preconditions.
+    let api = unsafe {
+        lib.get::<unsafe extern "C" fn() -> *const ShimApi>(GET_API)
+            .map_err(|err| symbol_error(GET_API, err))?()
+    };
     if api.is_null() {
         return Err(ShimError::NullApi { path }.into());
     }
+    // SAFETY: as above. The result is a static string.
+    let build_info = unsafe {
+        lib.get::<unsafe extern "C" fn() -> *const c_char>(BUILD_INFO)
+            .map(|get| {
+                std::ffi::CStr::from_ptr(get())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+    };
+
     // SAFETY: the shim returned a pointer to its static API table.
-    let api = unsafe { check_api_table(api, path_ref, &build_info) }?;
-    // SAFETY: the type is that of the declaration in the shim's header.
-    let create_device_by_ip = unsafe { lib.get("pylon_cabi_create_device_by_ip") }
-        .ok()
-        .map(|symbol: libloading::Symbol<CreateDeviceByIp>| *symbol);
+    let api = unsafe { copy_api_table(api, &path, build_info.as_ref().ok()) }?;
+    // This comes last, so that a shim without build info that also has the wrong
+    // ABI version is reported for the latter.
+    let build_info = build_info.map_err(|err| symbol_error(BUILD_INFO, err))?;
 
     Ok(Shim {
         api,
         path,
         build_info,
-        create_device_by_ip,
         _lib: lib,
     })
 }
 
-/// Checks that the shim's API table is the one this crate was written for.
+/// Checks that the shim's API table is one that this crate can use, and copies
+/// it. Functions that the shim does not have are `None` in the copy.
 ///
 /// The version is checked first. The table of another ABI version can have any
 /// size, so its size says nothing.
 ///
 /// # Safety
 ///
-/// `api` must point to the API table of a shim of any ABI version, which must
-/// stay valid for the lifetime of the process.
-unsafe fn check_api_table(
+/// `api` must point to the API table of a shim of any ABI version.
+unsafe fn copy_api_table(
     api: *const ShimApi,
     path: &std::ffi::OsStr,
-    build_info: &Option<String>,
-) -> Result<&'static ShimApi, ShimError> {
+    build_info: Option<&String>,
+) -> Result<ShimApi, ShimError> {
     // SAFETY: every ABI version starts with these two fields. The table may be
-    // smaller than `ShimApi`, so there must be no reference to it yet.
+    // smaller than `ShimApi`, so there must be no reference to it.
     let (abi_version, struct_size) = unsafe { ((*api).abi_version, (*api).struct_size) };
 
     if abi_version != EXPECTED_CABI_VERSION {
@@ -385,38 +191,33 @@ unsafe fn check_api_table(
             path: path.to_os_string(),
             got: abi_version,
             need: EXPECTED_CABI_VERSION,
-            build_info: build_info.clone(),
+            build_info: build_info.cloned(),
         });
     }
-
-    let expected_struct_size = std::mem::size_of::<ShimApi>() as u32;
-    if struct_size < expected_struct_size {
+    if (struct_size as usize) < ShimApi::REQUIRED_SIZE {
         return Err(ShimError::ApiTableTooSmall {
             path: path.to_os_string(),
             got: struct_size,
-            need: expected_struct_size,
-            build_info: build_info.clone(),
+            need: ShimApi::REQUIRED_SIZE as u32,
+            build_info: build_info.cloned(),
         });
     }
 
-    // SAFETY: the table has the version and the size of a `ShimApi`.
-    Ok(unsafe { &*api })
-}
-
-/// Reads the shim's build-info string.
-///
-/// The symbol is not part of the API table and older shims do not export it,
-/// so its absence is not an error.
-fn read_build_info(lib: &libloading::Library) -> Option<String> {
-    let get: libloading::Symbol<unsafe extern "C" fn() -> *const c_char> =
-        unsafe { lib.get("pylon_cabi_build_info") }.ok()?;
-    let ptr = unsafe { get() };
-    if ptr.is_null() {
-        return None;
+    let mut copy = MaybeUninit::<ShimApi>::zeroed();
+    let len = size_of::<ShimApi>().min(struct_size as usize);
+    // SAFETY: both have at least `len` bytes. The copy is a valid `ShimApi` if no
+    // required function is null, as null is `None` for the others.
+    unsafe {
+        api.cast::<u8>()
+            .copy_to_nonoverlapping(copy.as_mut_ptr().cast(), len);
+        match ShimApi::null_function(copy.as_ptr()) {
+            Some(function) => Err(ShimError::MissingFunction {
+                path: path.to_os_string(),
+                function,
+            }),
+            None => Ok(copy.assume_init()),
+        }
     }
-    // SAFETY: the shim returns a pointer to a static NUL-terminated string.
-    let s = unsafe { std::ffi::CStr::from_ptr(ptr) };
-    Some(s.to_string_lossy().into_owned())
 }
 
 /// Returns a reference to the lazily-loaded shim.  Panics if the shim
@@ -459,26 +260,67 @@ mod tests {
         }
     }
 
+    /// Runs `copy_api_table()` for a table with these first two fields, which
+    /// has `functions` functions that are not null.
+    fn copy_table(
+        abi_version: u32,
+        struct_size: usize,
+        functions: usize,
+    ) -> Result<ShimApi, ShimError> {
+        const LEN: usize = size_of::<ShimApi>() / size_of::<usize>() + 1;
+        #[repr(C, align(8))]
+        struct Table(u32, u32, [usize; LEN]);
+
+        let mut table = Table(abi_version, struct_size as u32, [0; LEN]);
+        table.2[..functions].fill(1);
+        unsafe { copy_api_table((&raw const table).cast(), "shim".as_ref(), None) }
+    }
+
+    /// The number of functions in the first `size` bytes of the table.
+    fn functions_in(size: usize) -> usize {
+        (size - std::mem::offset_of!(ShimApi, free_string)) / size_of::<usize>()
+    }
+
     /// A shim of another ABI version is reported as such, whatever the size of
     /// its table.
     #[test]
     fn abi_version_is_checked_before_table_size() {
-        // The two fields that the table of every ABI version starts with.
-        #[repr(C, align(8))]
-        struct Header(u32, u32);
+        assert!(matches!(
+            copy_table(EXPECTED_CABI_VERSION + 1, 8, 0),
+            Err(ShimError::IncompatibleAbiVersion { .. })
+        ));
+        assert!(matches!(
+            copy_table(EXPECTED_CABI_VERSION, 8, 0),
+            Err(ShimError::ApiTableTooSmall { .. })
+        ));
+    }
 
-        let check = |abi_version, struct_size| {
-            let table = Header(abi_version, struct_size);
-            unsafe { check_api_table((&raw const table).cast(), "shim".as_ref(), &None) }.err()
-        };
+    #[test]
+    fn required_functions_must_not_be_null() {
+        let size = size_of::<ShimApi>();
+        let required = functions_in(ShimApi::REQUIRED_SIZE);
         assert!(matches!(
-            check(EXPECTED_CABI_VERSION + 1, 8),
-            Some(ShimError::IncompatibleAbiVersion { .. })
+            copy_table(EXPECTED_CABI_VERSION, size, required - 1),
+            Err(ShimError::MissingFunction {
+                function: "command_node_execute",
+                ..
+            })
         ));
-        assert!(matches!(
-            check(EXPECTED_CABI_VERSION, 8),
-            Some(ShimError::ApiTableTooSmall { .. })
-        ));
+        let api = copy_table(EXPECTED_CABI_VERSION, size, required).unwrap();
+        assert!(api.wait_object_dup_fd.is_none());
+    }
+
+    /// Functions can be added to the table within an ABI version, so the shim
+    /// can have fewer or more than this crate knows.
+    #[test]
+    fn tables_of_older_and_newer_shims_are_accepted() {
+        // What is beyond the size that the shim gives is not read.
+        let all = functions_in(size_of::<ShimApi>());
+        let older = copy_table(EXPECTED_CABI_VERSION, ShimApi::REQUIRED_SIZE, all).unwrap();
+        assert!(older.wait_object_dup_fd.is_none());
+        let newer_size = size_of::<ShimApi>() + size_of::<usize>();
+        let newer = copy_table(EXPECTED_CABI_VERSION, newer_size, all + 1).unwrap();
+        assert!(newer.wait_object_dup_fd.is_some());
     }
 
     #[test]
@@ -488,10 +330,7 @@ mod tests {
         assert_eq!(choose_path(env(), default()), "from-env");
         assert_eq!(choose_path(env(), None), "from-env");
         assert_eq!(choose_path(None, default()), "from-program");
-        assert_eq!(
-            choose_path(None, None),
-            libloading::library_filename("pylon-cabi")
-        );
+        assert_eq!(choose_path(None, None), *default_library_name());
     }
 
     #[test]

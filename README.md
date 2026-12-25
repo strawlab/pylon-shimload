@@ -41,9 +41,9 @@ prints the others.
 
 `DeviceVersion` is not the version of the camera's firmware. An a2A1920-51gcBAS, for
 example, has the `DeviceVersion` 107823-23 and the firmware version 2.4.0. The
-firmware version is in the camera parameter `DeviceFirmwareVersion`. This is a text
-parameter, which version 0.1 of this crate cannot read, but the pylon Viewer shows
-it. Include it when you report a problem that may depend on the camera.
+firmware version is in the camera parameter `DeviceFirmwareVersion`. To read it,
+open the camera and use `node_map()?.string_node("DeviceFirmwareVersion")?.value()?`.
+Include it when you report a problem that may depend on the camera.
 
 Since pylon 7.5.0, the C++ libraries have a version of their own, and this is what
 `version()` gives: 12.5.2 for the releases 26.10.1 and 26.11.2 of the pylon Software
@@ -95,8 +95,8 @@ cargo run --example grab-by-ip -- 192.168.1.2
 ```
 
 This needs a route to the camera and one back, so set the gateway of the camera.
-It also needs a shim that was built for version 0.1.3 of this crate or later, and a
-recent pylon: with 26.11 it works, with 7.3 the camera is found but no images come.
+It also needs a recent pylon: with 26.11 it works, with 7.3 the camera is found but
+no images come.
 
 Such a network is often slower than the camera, and cannot take packets as large
 as in a local network. The example shows which settings help. More arguments give
@@ -123,11 +123,17 @@ Shims for different platforms and Pylon versions can be found at
 https://strawlab.org/assets/libpylon-cabi/precompiled/.
 
 A shim has an ABI version, which must be the one the crate needs. It is the
-`v1` in the names of the files.
+`v2` in the names of the files.
 
 | `pylon-shimload` | shim ABI |
 | ---------------- | -------- |
+| 0.2              | 2        |
 | 0.1              | 1        |
+
+Shims of both versions can be installed at the same time, because the names the
+crate looks for differ: see [How the shim is found](#how-the-shim-is-found).
+For a program that uses version 0.1, follow
+[its README](https://docs.rs/crate/pylon-shimload/0.1/source/README.md).
 
 The names also contain the pylon release that a shim was built with. Install that
 release, or a later one whose C++ libraries have the same major version. A shim for
@@ -139,10 +145,10 @@ A compiled shim comes with conditions that the source code does not: see
 ### Linux (x86_64 and aarch64)
 
 ```bash
-SHIM_FILENAME="libpylon-cabi-v1-linux-$(uname -m)-pylon_26.11.2.so"
+SHIM_FILENAME="libpylon-cabi-v2-linux-$(uname -m)-pylon_26.11.2.so"
 SHIM_URL="https://strawlab.org/assets/libpylon-cabi/precompiled/${SHIM_FILENAME}"
-curl --fail -L -o libpylon-cabi.so "${SHIM_URL}"
-export "PYLON_CABI=$(pwd)/libpylon-cabi.so"
+curl --fail -L -o libpylon-cabi.so.2 "${SHIM_URL}"
+export "PYLON_CABI=$(pwd)/libpylon-cabi.so.2"
 ```
 
 ### macOS (aarch64 and x86_64)
@@ -150,22 +156,22 @@ export "PYLON_CABI=$(pwd)/libpylon-cabi.so"
 The macOS shim is a universal library that serves both architectures.
 
 ```bash
-SHIM_FILENAME="libpylon-cabi-v1-macos-universal-pylon_26.11.2.dylib"
+SHIM_FILENAME="libpylon-cabi-v2-macos-universal-pylon_26.11.2.dylib"
 SHIM_URL="https://strawlab.org/assets/libpylon-cabi/precompiled/${SHIM_FILENAME}"
-curl --fail -L -o libpylon-cabi.dylib "${SHIM_URL}"
-export "PYLON_CABI=$(pwd)/libpylon-cabi.dylib"
+curl --fail -L -o libpylon-cabi.2.dylib "${SHIM_URL}"
+export "PYLON_CABI=$(pwd)/libpylon-cabi.2.dylib"
 ```
 
 ### Windows (x86_64)
 
 In PowerShell. Windows libraries do not carry a `lib` prefix, so the shim is
-`pylon-cabi.dll` here.
+`pylon-cabi-2.dll` here.
 
 ```powershell
-$ShimFilename = "pylon-cabi-v1-windows-x86_64-pylon_26.11.2.dll"
+$ShimFilename = "pylon-cabi-v2-windows-x86_64-pylon_26.11.2.dll"
 $ShimUrl = "https://strawlab.org/assets/libpylon-cabi/precompiled/$ShimFilename"
-Invoke-WebRequest -Uri $ShimUrl -OutFile pylon-cabi.dll
-$Env:PYLON_CABI = "$(Get-Location)\pylon-cabi.dll"
+Invoke-WebRequest -Uri $ShimUrl -OutFile pylon-cabi-2.dll
+$Env:PYLON_CABI = "$(Get-Location)\pylon-cabi-2.dll"
 ```
 
 ## Compiling a shim
@@ -198,8 +204,8 @@ A shim describes its own build, so a file can still be identified after it has
 been renamed:
 
 ```console
-$ strings libpylon-cabi.so | grep build-info
-libpylon-cabi build-info: abi=1 pylon-sdk=12.5.2.1565 target=linux-x86_64 compiler=gcc-12.2.0 os-sdk=glibc-2.36 source=5313eb399fa8
+$ strings libpylon-cabi.so.2 | grep build-info
+libpylon-cabi build-info: abi=2 pylon-sdk=12.5.2.1565 target=linux-x86_64 compiler=gcc-12.2.0 os-sdk=glibc-2.36 source=5313eb399fa8
 ```
 
 The fields are:
@@ -271,9 +277,9 @@ The crate loads the first of these that is given:
 
 1. the library named by the `PYLON_CABI` environment variable;
 2. the path the program gave to `pylon_shimload::set_default_shim_path()`;
-3. the platform's default library name (`libpylon-cabi.so` on Linux,
-   `libpylon-cabi.dylib` on macOS, `pylon-cabi.dll` on Windows), looked up in
-   the standard system library locations.
+3. the platform's default library name (`libpylon-cabi.so.2` on Linux,
+   `libpylon-cabi.2.dylib` on macOS, `pylon-cabi-2.dll` on Windows), looked up
+   in the standard system library locations. The `2` is the ABI version.
 
 If the library that is chosen cannot be loaded, that is an error, and the crate
 does not go on to the next one.
@@ -284,7 +290,7 @@ with `PYLON_CABI`:
 
 ```rust
 let exe = std::env::current_exe()?;
-pylon_shimload::set_default_shim_path(exe.with_file_name("libpylon-cabi.so"))?;
+pylon_shimload::set_default_shim_path(exe.with_file_name("libpylon-cabi.so.2"))?;
 ```
 
 The shim is loaded once, when it is first needed. Giving a path after that is
@@ -311,7 +317,7 @@ not, Windows reports that the shim itself "could not be found", even though
 the file is there.
 
 ```powershell
-$Env:PYLON_CABI = "$(Get-Location)\pylon-cabi.dll"
+$Env:PYLON_CABI = "$(Get-Location)\pylon-cabi-2.dll"
 cargo run --example show-version
 ```
 

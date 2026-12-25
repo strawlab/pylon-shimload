@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 #
-# Reproducible build of libpylon-cabi.so for linux-x86_64 and linux-aarch64.
+# Reproducible build of libpylon-cabi.so.2 for linux-x86_64 and linux-aarch64.
+# The number is the ABI version.
 #
 # The Basler pylon SDK is unpacked from a pinned .tar.gz.
 #
@@ -17,11 +18,11 @@
 # Always give the platform: without it, podman takes the base image that was
 # used last, which can be the one for the other platform.
 #
-# Result: libpylon-cabi/out/libpylon-cabi.so and, beside it,
+# Result: libpylon-cabi/out/libpylon-cabi.so.2 and, beside it,
 # PYLON-SHIM-NOTICE.txt. Publish the two together.
 #
 # Reproducibility: same Dockerfile + same platform + same Debian base tag +
-# same SOURCE_ID => same .so.
+# same SOURCE_ID => same file.
 
 # This is bookworm-20250908-slim
 FROM debian@sha256:df52e55e3361a81ac1bead266f3373ee55d29aa50cf0975d440c2be3483d8ed3 AS builder
@@ -72,13 +73,12 @@ COPY libpylon-cabi/Makefile /work/Makefile
 ARG SOURCE_ID=unknown
 
 WORKDIR /work
-RUN make PYLON_ROOT=/opt/pylon SOURCE_ID="${SOURCE_ID}" \
-    && test -f libpylon-cabi.so \
-    && ldd libpylon-cabi.so
+RUN make PYLON_ROOT=/opt/pylon WERROR=-Werror SOURCE_ID="${SOURCE_ID}" \
+    && ldd libpylon-cabi.so.*
 
-# Export stage: emits only the .so and the notice that has to travel with it,
+# Export stage: emits only the library and the notice that has to travel with it,
 # so `docker buildx build --output` writes them to the host without docker cp
 # or a running container.
 FROM scratch AS export
-COPY --from=builder /work/libpylon-cabi.so /
+COPY --from=builder /work/libpylon-cabi.so.* /
 COPY libpylon-cabi/PYLON-SHIM-NOTICE.txt /

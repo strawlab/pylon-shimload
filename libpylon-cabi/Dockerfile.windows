@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 #
-# Reproducible build of pylon-cabi.dll for windows-x86_64, cross-compiled on
-# Linux. No Windows is involved.
+# Reproducible build of pylon-cabi-2.dll for windows-x86_64, cross-compiled on
+# Linux. No Windows is involved. The number is the ABI version.
 #
 # pylon for Windows is a C++ library built with Microsoft's compiler, so the
 # shim must be built by a compiler that is compatible with it. GCC (MinGW) is
@@ -25,7 +25,7 @@
 #       --output type=local,dest=libpylon-cabi/out-windows \
 #       .
 #
-# Result: libpylon-cabi/out-windows/pylon-cabi.dll and, beside it,
+# Result: libpylon-cabi/out-windows/pylon-cabi-2.dll and, beside it,
 # PYLON-SHIM-NOTICE.txt. Publish the two together.
 
 # This is trixie-20261123-slim
@@ -106,9 +106,8 @@ ARG SOURCE_ID=unknown
 WORKDIR /work
 RUN CLANG_CL="clang-19 --driver-mode=cl" LLD_LINK=lld-link-19 SOURCE_ID="${SOURCE_ID}" \
     WINDOWS_SDK_VERSION="${WINDOWS_SDK_VERSION}" \
-    ./build-windows-cross.sh /opt/pylon-dev /opt/xwin-cache/xwin /work/pylon-cabi.dll \
-    && test -f pylon-cabi.dll
+    ./build-windows-cross.sh /opt/pylon-dev /opt/xwin-cache/xwin /work/out
 
 FROM scratch AS export
-COPY --from=builder /work/pylon-cabi.dll /
+COPY --from=builder /work/out/ /
 COPY libpylon-cabi/PYLON-SHIM-NOTICE.txt /

@@ -13,21 +13,23 @@
 // Only these modules may use `unsafe`. The calls into the shim are in `ffi`.
 #![deny(unsafe_code)]
 
-use std::ffi::c_int;
+use std::sync::{Arc, Mutex};
 
-pub use error::{PylonError, PylonResult, ShimError};
-use ffi::{Handle, Object, op};
+pub use error::{ErrorKind, PylonError, PylonResult, ShimError};
+use ffi::{CameraHandle, Handle, Object, op};
+pub use node::{BooleanNode, CommandNode, EnumNode, FloatNode, IntegerNode, NodeMap, StringNode};
 use runtime_impl::RuntimeLease;
-use stale::{Epoch, Tied};
 
 mod error;
 #[allow(unsafe_code)]
 mod ffi;
+mod node;
 #[allow(unsafe_code)]
 mod runtime_impl;
 #[allow(unsafe_code)]
+mod shim_api;
+#[allow(unsafe_code)]
 mod shim_loader;
-mod stale;
 
 #[cfg(all(not(target_os = "windows"), feature = "stream"))]
 mod stream_unix;
@@ -43,7 +45,7 @@ mod stream_windows;
 
 // Before changing this, read docs/breaking-changes.md: it has the policy for
 // ABI versions and lists the changes that are waiting for the next one.
-pub(crate) const EXPECTED_CABI_VERSION: u32 = 1;
+pub(crate) const EXPECTED_CABI_VERSION: u32 = 2;
 
 // =========================================================================
 // Public enums
@@ -193,19 +195,18 @@ pub struct ShimInfo {
     /// The ABI version reported by the shim.
     pub abi_version: u32,
     /// The shim's description of its own build: the pylon SDK it was compiled
-    /// against, its target platform and its source revision. `None` for shims
-    /// built before this was added.
+    /// against, its target platform and its source revision.
     ///
     /// The pylon version in this string is the one the shim was compiled
     /// with. For the pylon runtime actually in use, see [`version`].
-    pub build_info: Option<String>,
+    pub build_info: String,
 }
 
 impl ShimInfo {
     /// Returns one field of [`build_info`](Self::build_info), for example
     /// `"pylon-sdk"`, `"source"` or `"compiler"`. The README lists all fields.
     pub fn build_info_field(&self, name: &str) -> Option<&str> {
-        let mut fields = self.build_info.as_deref()?.split(' ');
+        let mut fields = self.build_info.split(' ');
         fields.find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
     }
 }
@@ -239,7 +240,7 @@ impl ShimInfo {
 /// ```no_run
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let exe = std::env::current_exe()?;
-/// pylon_shimload::set_default_shim_path(exe.with_file_name("libpylon-cabi.so"))?;
+/// pylon_shimload::set_default_shim_path(exe.with_file_name("libpylon-cabi.so.2"))?;
 /// println!("{:?}", pylon_shimload::version()?);
 /// # Ok(())
 /// # }
@@ -278,8 +279,8 @@ pub fn enumerate_devices() -> PylonResult<Vec<DeviceInfo>> {
     Ok(ffi::enumerate_devices()?
         .into_iter()
         .map(|handle| DeviceInfo {
-            handle,
-            runtime: runtime.clone(),
+            handle: Arc::new(Mutex::new(handle)),
+            _runtime: runtime.clone(),
         })
         .collect())
 }
@@ -287,16 +288,14 @@ pub fn enumerate_devices() -> PylonResult<Vec<DeviceInfo>> {
 /// Creates the first available camera device.
 pub fn create_first_device() -> PylonResult<InstantCamera> {
     let runtime = RuntimeLease::acquire()?;
-    let handle = ffi::create(op!(tl_factory_create_first_device))?;
+    let handle = ffi::create(op!(create_first_device))?;
     Ok(InstantCamera::new(runtime, handle))
 }
 
 /// Creates a camera handle from previously discovered device info.
 pub fn create_device(device_info: &DeviceInfo) -> PylonResult<InstantCamera> {
     let runtime = RuntimeLease::acquire()?;
-    let handle = device_info
-        .handle
-        .get_object(op!(tl_factory_create_device))?;
+    let handle = device_info.lock().get_object(op!(create_device))?;
     Ok(InstantCamera::new(runtime, handle))
 }
 
@@ -318,9 +317,7 @@ pub fn create_device(device_info: &DeviceInfo) -> PylonResult<InstantCamera> {
 ///
 /// # Errors
 ///
-/// Returns an error if no camera answers, and
-/// [`ShimError::SymbolLoadFailed`] if the shim was built before version 0.1.3 of
-/// this crate.
+/// Returns an error if no camera answers.
 ///
 /// # Example
 ///
@@ -343,13 +340,9 @@ pub fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<InstantCamera>
 
 /// Camera handle used to open, configure, and grab from a device.
 pub struct InstantCamera {
-    /// Ends when the camera is dropped, for the nodes of its node maps.
-    epoch: Epoch,
-    /// Before `handle`, so that tokio stops watching the file descriptor before
-    /// the camera closes it.
+    handle: CameraHandle,
     #[cfg(all(not(target_os = "windows"), feature = "stream"))]
-    pub(crate) fd: RefCell<Option<tokio::io::unix::AsyncFd<std::os::unix::io::RawFd>>>,
-    handle: Handle<ffi::Camera>,
+    pub(crate) fd: RefCell<Option<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>>,
     #[cfg(all(target_os = "windows", feature = "stream"))]
     pub(crate) wait_thread: RefCell<Option<JoinHandle<()>>>,
     /// Kept last so that runtime lease outlives native pointer drops.
@@ -359,8 +352,7 @@ pub struct InstantCamera {
 impl InstantCamera {
     fn new(runtime: RuntimeLease, handle: Handle<ffi::Camera>) -> Self {
         InstantCamera {
-            epoch: Epoch::new(),
-            handle,
+            handle: handle.into(),
             _runtime: runtime,
             #[cfg(all(not(target_os = "windows"), feature = "stream"))]
             fd: RefCell::new(None),
@@ -372,26 +364,26 @@ impl InstantCamera {
     /// Returns metadata for the attached device.
     pub fn device_info(&self) -> PylonResult<DeviceInfo> {
         Ok(DeviceInfo {
-            handle: self
-                .handle
-                .get_object(op!(instant_camera_get_device_info))?,
-            runtime: self._runtime.clone(),
+            handle: Arc::new(Mutex::new(
+                self.handle.get_object(op!(camera_get_device_info))?,
+            )),
+            _runtime: self._runtime.clone(),
         })
     }
 
     /// Opens the camera.
     pub fn open(&self) -> PylonResult<()> {
-        self.handle.call(op!(instant_camera_open))
+        self.handle.call(op!(camera_open))
     }
 
     /// Returns whether the camera is open.
     pub fn is_open(&self) -> PylonResult<bool> {
-        Ok(self.handle.get(op!(instant_camera_is_open))? != 0)
+        Ok(self.handle.get(op!(camera_is_open))? != 0)
     }
 
     /// Closes the camera.
     pub fn close(&self) -> PylonResult<()> {
-        self.handle.call(op!(instant_camera_close))
+        self.handle.call(op!(camera_close))
     }
 
     /// Starts grabbing using the supplied options.
@@ -401,35 +393,21 @@ impl InstantCamera {
             #[cfg(all(not(target_os = "windows"), feature = "stream"))]
             {
                 if tokio::runtime::Handle::try_current().is_ok() {
-                    // The last grab may have ended by itself. The file descriptor is
-                    // the same one and cannot be watched twice.
-                    self.fd.replace(None);
-                    self.fd.replace(Some(self.handle.watch_grab_results()?));
+                    self.fd.replace(Some(ffi::watch(self.grab_result_fd()?)?));
                 }
             }
 
-            match (options.count, options.strategy) {
-                (Some(count), Some(strategy)) => self.handle.call_with2(
-                    op!(instant_camera_start_grabbing_with_count_and_strategy),
-                    count,
-                    strategy as c_int,
-                ),
-                (Some(count), None) => self
-                    .handle
-                    .call_with(op!(instant_camera_start_grabbing_with_count), count),
-                (None, Some(strategy)) => self.handle.call_with(
-                    op!(instant_camera_start_grabbing_with_strategy),
-                    strategy as c_int,
-                ),
-                (None, None) => self.handle.call(op!(instant_camera_start_grabbing)),
-            }
+            self.handle.start_grabbing(
+                options.count.map_or(-1, i64::from),
+                options.strategy.unwrap_or(GrabStrategy::OneByOne) as i32,
+            )
         }
     }
 
     /// Stops any active grab operation.
     pub fn stop_grabbing(&self) -> PylonResult<()> {
         {
-            self.handle.call(op!(instant_camera_stop_grabbing))?;
+            self.handle.call(op!(camera_stop_grabbing))?;
             #[cfg(all(not(target_os = "windows"), feature = "stream"))]
             self.fd.replace(None);
             #[cfg(all(target_os = "windows", feature = "stream"))]
@@ -446,199 +424,48 @@ impl InstantCamera {
     /// Waits for the next grab result.
     ///
     /// Returns `Ok(true)` when a result was retrieved.
+    /// Returns `Ok(false)` if the camera is not grabbing, or if the timeout
+    /// expires and `timeout_handling` is [`TimeoutHandling::Return`].
     ///
-    /// The old content of `grab_result` is released in every case. Nodes of
-    /// its chunk data node map can no longer be used after this, see
-    /// [`NodeMap`].
+    /// The old content of `grab_result` is released in every case.
+    ///
+    /// # Errors
+    ///
+    /// Only one thread at a time can wait for the results of a camera. If another
+    /// one does, this returns [`PylonError::RetrieveInProgress`].
     pub fn retrieve_result(
         &self,
         timeout_ms: u32,
         grab_result: &mut GrabResult,
         timeout_handling: TimeoutHandling,
     ) -> PylonResult<bool> {
-        // The old result and its chunk data node map are released, also if
-        // no new result is retrieved.
-        grab_result.epoch.end();
         self.handle.retrieve_result(
             timeout_ms,
             &mut grab_result.handle,
-            timeout_handling as c_int,
+            timeout_handling == TimeoutHandling::ThrowException,
         )
     }
 
-    #[cfg(all(not(target_os = "windows"), feature = "stream"))]
-    /// Returns the wait-object file descriptor used by the `stream` feature.
-    pub fn get_grab_result_fd(&self) -> PylonResult<std::os::unix::io::RawFd> {
-        self.handle.get(op!(instant_camera_wait_object_fd))
+    /// Returns whether pylon noticed that the camera was unplugged, or cannot be
+    /// reached any more. It can do so only while the camera is open, and may notice it
+    /// some time after the first error.
+    pub fn is_device_removed(&self) -> PylonResult<bool> {
+        Ok(self.handle.get(op!(camera_is_removed))? != 0)
+    }
+
+    /// Returns a file descriptor that is readable while a grab result is
+    /// available, for use with `poll()` and the like. Do not read from it.
+    ///
+    /// Each call returns a new file descriptor, which stays valid after the
+    /// camera is dropped.
+    #[cfg(unix)]
+    pub fn grab_result_fd(&self) -> PylonResult<std::os::fd::OwnedFd> {
+        self.handle.grab_result_wait_object()?.dup_fd()
     }
 
     #[cfg(all(target_os = "windows", feature = "stream"))]
-    pub(crate) fn get_grab_result_wait_object(&self) -> PylonResult<WaitObject> {
-        Ok(WaitObject(
-            self.handle.get_object(op!(instant_camera_wait_object))?,
-        ))
-    }
-}
-
-impl Drop for InstantCamera {
-    fn drop(&mut self) {
-        // The fields are dropped after this, and with them the node maps.
-        self.epoch.end();
-    }
-}
-
-// --- NodeMap ---------------------------------------------------------------
-
-/// Borrowed GenICam node map tied to the lifetime of its parent object.
-///
-/// # Lifetime of nodes
-///
-/// A node map cannot outlive the camera or grab result it belongs to. The
-/// nodes that it returns ([`IntegerNode`] and the others) can, because they
-/// do not borrow from it. Such a node is of no use any more: all of its
-/// methods that access the parameter return [`PylonError::StaleNode`]. A
-/// node becomes stale when
-///
-/// - the camera it came from is dropped; or
-/// - for a node of [`GrabResult::chunk_data_node_map`], the grab result is
-///   dropped or passed to [`InstantCamera::retrieve_result`] again.
-///
-/// Closing the camera does not make a node stale. While the camera is closed,
-/// the node returns the error that pylon reports.
-///
-/// The next breaking release of this crate will give the node types a
-/// lifetime, so that the compiler refuses a node that outlives its node map.
-/// Code that does not keep nodes for longer than that will not need to change.
-pub struct NodeMap<'parent> {
-    raw: &'parent ffi::NodeMap,
-    /// The epoch of the parent, to which the nodes are tied.
-    epoch: &'parent Epoch,
-}
-
-impl InstantCamera {
-    /// Returns the camera node map.
-    pub fn node_map<'a>(&'a self) -> PylonResult<NodeMap<'a>> {
-        Ok(NodeMap {
-            epoch: &self.epoch,
-            raw: self.handle.get_ref(op!(instant_camera_get_node_map))?,
-        })
-    }
-    /// Returns the transport-layer node map.
-    pub fn tl_node_map<'a>(&'a self) -> PylonResult<NodeMap<'a>> {
-        Ok(NodeMap {
-            epoch: &self.epoch,
-            raw: self.handle.get_ref(op!(instant_camera_get_tl_node_map))?,
-        })
-    }
-    /// Returns the stream-grabber node map.
-    pub fn stream_grabber_node_map<'a>(&'a self) -> PylonResult<NodeMap<'a>> {
-        Ok(NodeMap {
-            epoch: &self.epoch,
-            raw: self
-                .handle
-                .get_ref(op!(instant_camera_get_stream_grabber_node_map))?,
-        })
-    }
-    /// Returns the event-grabber node map.
-    pub fn event_grabber_node_map<'a>(&'a self) -> PylonResult<NodeMap<'a>> {
-        Ok(NodeMap {
-            epoch: &self.epoch,
-            raw: self
-                .handle
-                .get_ref(op!(instant_camera_get_event_grabber_node_map))?,
-        })
-    }
-    /// Returns the instant-camera node map.
-    pub fn instant_camera_node_map<'a>(&'a self) -> PylonResult<NodeMap<'a>> {
-        Ok(NodeMap {
-            epoch: &self.epoch,
-            raw: self
-                .handle
-                .get_ref(op!(instant_camera_get_instant_camera_node_map))?,
-        })
-    }
-}
-
-impl<'parent> NodeMap<'parent> {
-    /// Loads feature settings from a file.
-    pub fn load<P: AsRef<std::path::Path>>(&self, path: P, validate: bool) -> PylonResult<()> {
-        self.raw
-            .load(op!(node_map_load), &path_to_string(path)?, validate)
-    }
-    /// Saves feature settings to a file, in the format described at
-    /// [`save_to_string`](Self::save_to_string).
-    pub fn save<P: AsRef<std::path::Path>>(&self, path: P) -> PylonResult<()> {
-        self.raw.save(&path_to_string(path)?)
-    }
-    /// Loads feature settings from a serialized string.
-    pub fn load_from_string(&self, features: &str, validate: bool) -> PylonResult<()> {
-        self.raw
-            .load(op!(node_map_load_from_string), features, validate)
-    }
-    /// Serializes the node map into a string.
-    ///
-    /// The format is that of pylon's `.pfs` files and depends on the version of
-    /// pylon. Pylon 7.3 writes the name and the value of a feature, separated by a
-    /// tab. Pylon 26.11 writes the selectors that the value belongs to in between:
-    ///
-    /// ```text
-    /// TriggerMode\t{TriggerSelector=FrameBurstStart}\tOff
-    /// ```
-    ///
-    /// where `\t` is a tab.
-    pub fn save_to_string(&self) -> PylonResult<String> {
-        self.raw.get_string(op!(node_map_save_to_string))
-    }
-
-    /// Returns a boolean node by name.
-    pub fn boolean_node(&self, name: &str) -> PylonResult<BooleanNode> {
-        Ok(BooleanNode {
-            name: name.to_string(),
-            handle: self.epoch.tie(
-                self.raw
-                    .get_object_by_name(op!(node_map_get_boolean_parameter), name)?,
-            ),
-        })
-    }
-    /// Returns an integer node by name.
-    pub fn integer_node(&self, name: &str) -> PylonResult<IntegerNode> {
-        Ok(IntegerNode {
-            name: name.to_string(),
-            handle: self.epoch.tie(
-                self.raw
-                    .get_object_by_name(op!(node_map_get_integer_parameter), name)?,
-            ),
-        })
-    }
-    /// Returns a floating-point node by name.
-    pub fn float_node(&self, name: &str) -> PylonResult<FloatNode> {
-        Ok(FloatNode {
-            name: name.to_string(),
-            handle: self.epoch.tie(
-                self.raw
-                    .get_object_by_name(op!(node_map_get_float_parameter), name)?,
-            ),
-        })
-    }
-    /// Returns an enum node by name.
-    pub fn enum_node(&self, name: &str) -> PylonResult<EnumNode> {
-        Ok(EnumNode {
-            name: name.to_string(),
-            handle: self.epoch.tie(
-                self.raw
-                    .get_object_by_name(op!(node_map_get_enum_parameter), name)?,
-            ),
-        })
-    }
-    /// Returns a command node by name.
-    pub fn command_node(&self, name: &str) -> PylonResult<CommandNode> {
-        Ok(CommandNode {
-            name: name.to_string(),
-            handle: self.epoch.tie(
-                self.raw
-                    .get_object_by_name(op!(node_map_get_command_parameter), name)?,
-            ),
-        })
+    pub(crate) fn get_grab_result_wait_object(&self) -> PylonResult<Handle<ffi::WaitObject>> {
+        self.handle.grab_result_wait_object()
     }
 }
 
@@ -671,180 +498,11 @@ impl GrabOptions {
 }
 
 // =========================================================================
-// Parameter nodes
-// =========================================================================
-
-/// Boolean-valued GenICam parameter.
-///
-/// A node that is kept for longer than the camera or grab result it came from
-/// can no longer be used, see [`NodeMap`].
-pub struct BooleanNode {
-    name: String,
-    handle: Tied<Handle<ffi::BooleanParameter>>,
-}
-
-impl BooleanNode {
-    /// Returns the node name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Returns the current value.
-    pub fn value(&self) -> PylonResult<bool> {
-        Ok(self.handle.live()?.get(op!(boolean_node_get_value))? != 0)
-    }
-    /// Sets the current value.
-    pub fn set_value(&self, value: bool) -> PylonResult<()> {
-        self.handle
-            .live()?
-            .call_with(op!(boolean_node_set_value), value.into())
-    }
-}
-
-/// Integer-valued GenICam parameter.
-///
-/// A node that is kept for longer than the camera or grab result it came from
-/// can no longer be used, see [`NodeMap`].
-pub struct IntegerNode {
-    name: String,
-    handle: Tied<Handle<ffi::IntegerParameter>>,
-}
-
-impl IntegerNode {
-    /// Returns the node name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Returns the engineering unit string.
-    pub fn unit(&self) -> PylonResult<String> {
-        self.handle.live()?.get_string(op!(integer_node_get_unit))
-    }
-    /// Returns the current value.
-    pub fn value(&self) -> PylonResult<i64> {
-        self.handle.live()?.get(op!(integer_node_get_value))
-    }
-    /// Returns the minimum allowed value.
-    pub fn min(&self) -> PylonResult<i64> {
-        self.handle.live()?.get(op!(integer_node_get_min))
-    }
-    /// Returns the maximum allowed value.
-    pub fn max(&self) -> PylonResult<i64> {
-        self.handle.live()?.get(op!(integer_node_get_max))
-    }
-    /// Sets the current value.
-    pub fn set_value(&self, value: i64) -> PylonResult<()> {
-        self.handle
-            .live()?
-            .call_with(op!(integer_node_set_value), value)
-    }
-}
-
-/// Floating-point GenICam parameter.
-///
-/// A node that is kept for longer than the camera or grab result it came from
-/// can no longer be used, see [`NodeMap`].
-pub struct FloatNode {
-    name: String,
-    handle: Tied<Handle<ffi::FloatParameter>>,
-}
-
-impl FloatNode {
-    /// Returns the node name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Returns the engineering unit string.
-    pub fn unit(&self) -> PylonResult<String> {
-        self.handle.live()?.get_string(op!(float_node_get_unit))
-    }
-    /// Returns the current value.
-    pub fn value(&self) -> PylonResult<f64> {
-        self.handle.live()?.get(op!(float_node_get_value))
-    }
-    /// Returns the minimum allowed value.
-    pub fn min(&self) -> PylonResult<f64> {
-        self.handle.live()?.get(op!(float_node_get_min))
-    }
-    /// Returns the maximum allowed value.
-    pub fn max(&self) -> PylonResult<f64> {
-        self.handle.live()?.get(op!(float_node_get_max))
-    }
-    /// Sets the current value.
-    pub fn set_value(&self, value: f64) -> PylonResult<()> {
-        self.handle
-            .live()?
-            .call_with(op!(float_node_set_value), value)
-    }
-}
-
-/// Enum-valued GenICam parameter.
-///
-/// A node that is kept for longer than the camera or grab result it came from
-/// can no longer be used, see [`NodeMap`].
-pub struct EnumNode {
-    name: String,
-    handle: Tied<Handle<ffi::EnumParameter>>,
-}
-
-impl EnumNode {
-    /// Returns the node name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Returns the currently selected entry.
-    pub fn value(&self) -> PylonResult<String> {
-        self.handle.live()?.get_string(op!(enum_node_get_value))
-    }
-    /// Returns the values currently accepted by the node.
-    pub fn settable_values(&self) -> PylonResult<Vec<String>> {
-        self.handle.live()?.get_strings(
-            op!(enum_node_settable_values),
-            op!(enum_node_free_settable_values),
-        )
-    }
-    /// Selects a new enum entry by name.
-    pub fn set_value(&self, value: &str) -> PylonResult<()> {
-        self.handle
-            .live()?
-            .call_with_str(op!(enum_node_set_value), value)
-    }
-}
-
-/// Command-like GenICam parameter.
-///
-/// A node that is kept for longer than the camera or grab result it came from
-/// can no longer be used, see [`NodeMap`].
-pub struct CommandNode {
-    name: String,
-    handle: Tied<Handle<ffi::CommandParameter>>,
-}
-
-impl CommandNode {
-    /// Returns the node name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Executes the command.
-    pub fn execute(&self, verify: bool) -> PylonResult<()> {
-        self.handle
-            .live()?
-            .call_with(op!(command_node_execute), verify.into())
-    }
-}
-
-// =========================================================================
 // GrabResult
 // =========================================================================
 
 /// Reusable container for a single grab result.
 pub struct GrabResult {
-    /// Ends when the result is dropped or reused, for the nodes of its chunk
-    /// data node map.
-    epoch: Epoch,
     handle: Handle<ffi::GrabResult>,
     /// Kept last so that runtime lease outlives native pointer drops.
     _runtime: RuntimeLease,
@@ -859,15 +517,14 @@ impl GrabResult {
         // This also loads the shim, and returns an error if that fails.
         let runtime = RuntimeLease::acquire()?;
         Ok(GrabResult {
-            epoch: Epoch::new(),
-            handle: ffi::create(op!(new_grab_result_ptr))?,
+            handle: ffi::create(op!(grab_result_new))?,
             _runtime: runtime,
         })
     }
 
     /// Returns whether the grab completed successfully.
     pub fn grab_succeeded(&self) -> PylonResult<bool> {
-        Ok(self.handle.get(op!(grab_result_grab_succeeded))? != 0)
+        Ok(self.handle.get(op!(grab_result_succeeded))? != 0)
     }
     /// Returns the failure message for an unsuccessful grab.
     pub fn error_description(&self) -> PylonResult<String> {
@@ -905,14 +562,39 @@ impl GrabResult {
     pub fn buffer(&self) -> PylonResult<&[u8]> {
         self.handle.buffer()
     }
-    /// Returns the payload size in bytes.
-    pub fn payload_size(&self) -> PylonResult<u32> {
+    /// Returns the payload size in bytes, which includes chunk data.
+    pub fn payload_size(&self) -> PylonResult<usize> {
         self.handle.get(op!(grab_result_payload_size))
     }
-    /// Returns the image size in bytes, as [`image_size`](Self::image_size) does,
-    /// and not the size of the allocated buffer.
-    pub fn buffer_size(&self) -> PylonResult<u32> {
+    /// Returns the size in bytes of the allocated buffer, which can be larger
+    /// than what the camera sent.
+    pub fn buffer_size(&self) -> PylonResult<usize> {
         self.handle.get(op!(grab_result_buffer_size))
+    }
+    /// Returns the pixel type of this image, as pylon's `EPixelType`.
+    ///
+    /// The values are those of the GenICam Pixel Format Naming Convention, for
+    /// example `0x01080001` for Mono8, except for some types of pylon's own.
+    ///
+    /// The node `PixelFormat` of the camera has what the camera is set to now,
+    /// which can differ from what this image was taken with.
+    pub fn pixel_type(&self) -> PylonResult<u32> {
+        self.handle.get(op!(grab_result_pixel_type))
+    }
+    /// Returns pylon's name for the pixel type of this image, for example
+    /// `Mono8`. It is empty if pylon does not know the type.
+    ///
+    /// The names are those of version 2 of the GenICam SFNC. The camera's own
+    /// names, in its node `PixelFormat`, can differ.
+    pub fn pixel_type_name(&self) -> PylonResult<String> {
+        self.handle.get_string(op!(grab_result_pixel_type_name))
+    }
+    /// Returns how many images were skipped before this one, because of a
+    /// [`GrabStrategy`] that does not deliver all of them.
+    ///
+    /// Images that were lost because no buffer was free are not counted.
+    pub fn skipped_images(&self) -> PylonResult<i64> {
+        self.handle.get(op!(grab_result_skipped_images))
     }
     /// Returns the block identifier.
     ///
@@ -932,28 +614,15 @@ impl GrabResult {
         self.handle.get(op!(grab_result_time_stamp))
     }
     /// Returns the image stride in bytes.
+    ///
+    /// Returns an error if the rows of the image are not a whole number of bytes
+    /// apart, as can be the case for packed pixel types.
     pub fn stride(&self) -> PylonResult<usize> {
         self.handle.get(op!(grab_result_stride))
     }
     /// Returns the image size in bytes.
-    pub fn image_size(&self) -> PylonResult<u32> {
+    pub fn image_size(&self) -> PylonResult<usize> {
         self.handle.get(op!(grab_result_image_size))
-    }
-    /// Returns the chunk-data node map for this result.
-    pub fn chunk_data_node_map(&self) -> PylonResult<NodeMap<'_>> {
-        Ok(NodeMap {
-            epoch: &self.epoch,
-            raw: self
-                .handle
-                .get_ref(op!(grab_result_get_chunk_data_node_map))?,
-        })
-    }
-}
-
-impl Drop for GrabResult {
-    fn drop(&mut self) {
-        // The fields are dropped after this, and with them the node map.
-        self.epoch.end();
     }
 }
 
@@ -962,65 +631,31 @@ impl Drop for GrabResult {
 // =========================================================================
 
 /// Immutable information about a discovered device.
+#[derive(Clone)]
 pub struct DeviceInfo {
-    handle: Handle<ffi::DeviceInfo>,
-    runtime: RuntimeLease,
-}
-
-impl Clone for DeviceInfo {
-    fn clone(&self) -> DeviceInfo {
-        DeviceInfo {
-            handle: self
-                .handle
-                .get_object(op!(device_info_clone))
-                .expect("device_info_clone should not fail"),
-            runtime: self.runtime.clone(),
-        }
-    }
+    /// Shared by all clones.
+    handle: Arc<Mutex<Handle<ffi::DeviceInfo>>>,
+    /// Kept last so that runtime lease outlives native pointer drops.
+    _runtime: RuntimeLease,
 }
 
 impl DeviceInfo {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Handle<ffi::DeviceInfo>> {
+        self.handle.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Returns the device model name.
     pub fn model_name(&self) -> PylonResult<String> {
-        self.handle.get_string(op!(device_info_get_model_name))
+        self.property_value("ModelName")
     }
 
     /// Returns the available property names.
     pub fn property_names(&self) -> PylonResult<Vec<String>> {
-        self.handle.get_strings(
-            op!(device_info_get_property_names),
-            op!(device_info_free_property_names),
-        )
+        self.lock().property_names()
     }
 
     /// Returns the value for a single property.
     pub fn property_value(&self, name: &str) -> PylonResult<String> {
-        self.handle
-            .get_string_by_name(op!(device_info_get_property_value), name)
+        self.lock().property_value(name)
     }
-}
-
-// =========================================================================
-// WaitObject (Windows stream)
-// =========================================================================
-
-#[cfg(all(target_os = "windows", feature = "stream"))]
-pub struct WaitObject(Handle<ffi::WaitObject>);
-
-#[cfg(all(target_os = "windows", feature = "stream"))]
-impl WaitObject {
-    pub fn wait(&self, timeout: u64) -> PylonResult<bool> {
-        self.0.wait(timeout)
-    }
-}
-
-// =========================================================================
-// Helpers
-// =========================================================================
-
-fn path_to_string<P: AsRef<std::path::Path>>(path: P) -> PylonResult<String> {
-    let path = path.as_ref();
-    path.to_str()
-        .map(str::to_string)
-        .ok_or_else(|| PylonError::Msg(format!("the path {path:?} is not valid UTF-8")))
 }

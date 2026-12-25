@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 #
-# Reproducible build of a universal libpylon-cabi.dylib for macOS (aarch64 and
-# x86_64), cross-compiled on Linux. No Mac is involved.
+# Reproducible build of a universal libpylon-cabi.2.dylib for macOS (aarch64 and
+# x86_64), cross-compiled on Linux. No Mac is involved. The number is the ABI
+# version.
 #
 # Inputs:
 #   - clang and lld from the pinned Debian image.
@@ -20,7 +21,7 @@
 #       --output type=local,dest=libpylon-cabi/out-macos \
 #       .
 #
-# Result: libpylon-cabi/out-macos/libpylon-cabi.dylib and, beside it,
+# Result: libpylon-cabi/out-macos/libpylon-cabi.2.dylib and, beside it,
 # PYLON-SHIM-NOTICE.txt. Publish the two together.
 
 # This is trixie-20261123-slim
@@ -96,9 +97,8 @@ ARG SOURCE_ID=unknown
 
 WORKDIR /work
 RUN CLANGXX=clang++-19 LLVM_LIPO=llvm-lipo-19 SOURCE_ID="${SOURCE_ID}" \
-    ./build-macos-cross.sh /opt/pylon-macos/pylon.framework /opt/macos-sdk /work/libpylon-cabi.dylib \
-    && test -f libpylon-cabi.dylib
+    ./build-macos-cross.sh /opt/pylon-macos/pylon.framework /opt/macos-sdk /work/out
 
 FROM scratch AS export
-COPY --from=builder /work/libpylon-cabi.dylib /
+COPY --from=builder /work/out/ /
 COPY libpylon-cabi/PYLON-SHIM-NOTICE.txt /

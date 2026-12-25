@@ -1,5 +1,7 @@
 out/
 libpylon-cabi.dylib
 libpylon-cabi.so
+libpylon-cabi.so.*
+libpylon-cabi.*.dylib
 out-windows/
 out-macos/

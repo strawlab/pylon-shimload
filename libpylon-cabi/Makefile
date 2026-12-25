@@ -1,4 +1,5 @@
-# Builds libpylon-cabi.so/.dylib locally (requires the pylon SDK).
+# Builds libpylon-cabi.so.ABI or libpylon-cabi.ABI.dylib locally (requires the
+# pylon SDK), where ABI is the ABI version.
 #
 # Usage:
 #   make                         # build the shim
@@ -7,8 +8,8 @@
 #   make clean                   # remove build artefacts
 #
 # After building, tell cargo where to find the shim:
-#   export PYLON_CABI=$(pwd)/libpylon-cabi.so   # Linux
-#   export PYLON_CABI=$(pwd)/libpylon-cabi.dylib # macOS
+#   export PYLON_CABI=$(pwd)/libpylon-cabi.so.2    # Linux
+#   export PYLON_CABI=$(pwd)/libpylon-cabi.2.dylib # macOS
 #   cargo build
 
 UNAME_S := $(shell uname -s)
@@ -19,8 +20,10 @@ CXXSTD ?= -std=c++14
 SRC := src/libpylon-cabi.cc
 HDR := include/libpylon-cabi.h
 
-# The ABI version is the major version in the SONAME (Linux) and install name
-# (macOS). It is read from the header so that the two cannot drift apart.
+# The ABI version is part of the file name, which is also the SONAME (Linux) or
+# install name (macOS), so that shims of several ABI versions can be installed
+# side by side. The crate looks for this name by default. The version is read
+# from the header so that the two cannot drift apart.
 ABI := $(shell sed -n 's/^\#define PYLON_CABI_VERSION *//p' $(HDR))
 ifeq ($(ABI),)
   $(error could not read PYLON_CABI_VERSION from $(HDR))
@@ -34,6 +37,8 @@ endif
 DEFINES := -DPYLON_CABI_SOURCE_ID='"$(SOURCE_ID)"'
 
 ifeq ($(UNAME_S),Darwin)
+  OUT         := libpylon-cabi.$(ABI).dylib
+
   PYLON_FW    ?= /Library/Frameworks/pylon.framework
   PYLON_INC   := $(PYLON_FW)/Headers
   PYLON_LIB   := $(PYLON_FW)/Libraries
@@ -41,7 +46,7 @@ ifeq ($(UNAME_S),Darwin)
   # -F adds the framework parent so `#include "pylon/Foo.h"` resolves via
   # pylon.framework/Headers/Foo.h through clang's framework search.
   # GenICam headers live under Headers/GenICam/ so add that too.
-  CXXFLAGS := $(CXXSTD) -fPIC -O2 -Wall \
+  CXXFLAGS := $(CXXSTD) -fPIC -O2 -Wall -Wextra $(WERROR) -fvisibility=hidden \
               -F$(PYLON_FW)/.. \
               -I$(PYLON_INC)/GenICam \
               -Iinclude
@@ -53,31 +58,29 @@ ifeq ($(UNAME_S),Darwin)
   # libpylonbase install name uses @rpath/pylon.framework/..., so rpath must
   # point to the parent directory of the framework, not the Libraries dir.
   LDFLAGS  := -dynamiclib \
-              -install_name @rpath/libpylon-cabi.$(ABI).dylib \
+              -install_name @rpath/$(OUT) \
               -L$(PYLON_LIB) \
               -Wl,-rpath,$(PYLON_FW)/.. \
               -lpylonbase \
               -lpylonutility \
               $(GENICAM)
-
-  OUT := libpylon-cabi.dylib
 else
+  OUT         := libpylon-cabi.so.$(ABI)
+
   PYLON_ROOT  ?= /opt/pylon
   PYLON_INC   := $(PYLON_ROOT)/include
   PYLON_LIB   := $(PYLON_ROOT)/lib
 
-  CXXFLAGS := $(CXXSTD) -fPIC -O2 -Wall \
-              -I$(PYLON_INC) \
+  CXXFLAGS := $(CXXSTD) -fPIC -O2 -Wall -Wextra $(WERROR) -fvisibility=hidden \
+              -isystem $(PYLON_INC) \
               -Iinclude
 
   LDFLAGS  := -shared \
-              -Wl,-soname,libpylon-cabi.so.$(ABI) \
+              -Wl,-soname,$(OUT) \
               -L$(PYLON_LIB) \
               -Wl,-rpath,$(PYLON_LIB) \
               -lpylonbase \
               -lpylonutility
-
-  OUT := libpylon-cabi.so
 endif
 
 .PHONY: all clean
@@ -91,4 +94,4 @@ $(OUT): $(SRC) $(HDR)
 	@echo "  export PYLON_CABI=\$$(pwd)/$(OUT)"
 
 clean:
-	rm -f libpylon-cabi.dylib libpylon-cabi.so
+	rm -f $(OUT)
