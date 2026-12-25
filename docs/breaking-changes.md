@@ -212,11 +212,6 @@ it. Either repair the Windows version or remove it until it is needed.
 
 ### Smaller changes to the API
 
-- `set_value()` of the nodes takes `&mut self`. Everything else that changes
-  the camera takes `&self`, also `CommandNode::execute()`. Use `&self`.
-- `NodeMap::load_from_string()` takes a `String`. It should take `&str`.
-- `HasProperties` is a trait with one implementor. Make its two methods
-  inherent methods of `DeviceInfo`.
 - `InstantCamera::get_grab_result_fd()`: drop the `get_`.
 - `GrabResult::buffer_size()` is documented as the capacity of the buffer, but
   returns the image size (the shim calls `GetImageSize()`, as `pylon-cxx`
@@ -224,8 +219,6 @@ it. Either repair the Windows version or remove it until it is needed.
 - `GrabResult::stride()` returns 0 if pylon cannot compute the stride, because
   the shim ignores the result of `GetStride()`. Return an error or an `Option`.
 - `DeviceInfo::clone()` panics if the shim reports an error.
-- `PylonVersion` only derives `Debug`. Add `Clone`, `Copy`, `PartialEq`, `Eq`
-  and `Display`.
 
 ### Shim errors name the shim's build
 

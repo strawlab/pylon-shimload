@@ -286,7 +286,7 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PylonVersion {
     /// Major version number.
     pub major: u32,
@@ -705,9 +705,9 @@ impl<'parent> NodeMap<'parent> {
         self.raw.save(&path_to_string(path)?)
     }
     /// Loads feature settings from a serialized string.
-    pub fn load_from_string(&self, features: String, validate: bool) -> PylonResult<()> {
+    pub fn load_from_string(&self, features: &str, validate: bool) -> PylonResult<()> {
         self.raw
-            .load(op!(node_map_load_from_string), &features, validate)
+            .load(op!(node_map_load_from_string), features, validate)
     }
     /// Serializes the node map into a string.
     ///
@@ -828,7 +828,7 @@ impl BooleanNode {
         Ok(self.handle.live()?.get(op!(boolean_node_get_value))? != 0)
     }
     /// Sets the current value.
-    pub fn set_value(&mut self, value: bool) -> PylonResult<()> {
+    pub fn set_value(&self, value: bool) -> PylonResult<()> {
         self.handle
             .live()?
             .call_with(op!(boolean_node_set_value), value.into())
@@ -867,7 +867,7 @@ impl IntegerNode {
         self.handle.live()?.get(op!(integer_node_get_max))
     }
     /// Sets the current value.
-    pub fn set_value(&mut self, value: i64) -> PylonResult<()> {
+    pub fn set_value(&self, value: i64) -> PylonResult<()> {
         self.handle
             .live()?
             .call_with(op!(integer_node_set_value), value)
@@ -906,7 +906,7 @@ impl FloatNode {
         self.handle.live()?.get(op!(float_node_get_max))
     }
     /// Sets the current value.
-    pub fn set_value(&mut self, value: f64) -> PylonResult<()> {
+    pub fn set_value(&self, value: f64) -> PylonResult<()> {
         self.handle
             .live()?
             .call_with(op!(float_node_set_value), value)
@@ -940,7 +940,7 @@ impl EnumNode {
         )
     }
     /// Selects a new enum entry by name.
-    pub fn set_value(&mut self, value: &str) -> PylonResult<()> {
+    pub fn set_value(&self, value: &str) -> PylonResult<()> {
         self.handle
             .live()?
             .call_with_str(op!(enum_node_set_value), value)
@@ -1118,26 +1118,17 @@ impl DeviceInfo {
     pub fn model_name(&self) -> PylonResult<String> {
         self.handle.get_string(op!(device_info_get_model_name))
     }
-}
 
-/// Shared access to name/value device properties.
-pub trait HasProperties {
     /// Returns the available property names.
-    fn property_names(&self) -> PylonResult<Vec<String>>;
-
-    /// Returns the value for a single property.
-    fn property_value(&self, name: &str) -> PylonResult<String>;
-}
-
-impl HasProperties for DeviceInfo {
-    fn property_names(&self) -> PylonResult<Vec<String>> {
+    pub fn property_names(&self) -> PylonResult<Vec<String>> {
         self.handle.get_strings(
             op!(device_info_get_property_names),
             op!(device_info_free_property_names),
         )
     }
 
-    fn property_value(&self, name: &str) -> PylonResult<String> {
+    /// Returns the value for a single property.
+    pub fn property_value(&self, name: &str) -> PylonResult<String> {
         self.handle
             .get_string_by_name(op!(device_info_get_property_value), name)
     }

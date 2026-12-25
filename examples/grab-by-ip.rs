@@ -42,7 +42,7 @@ fn grab(camera: &InstantCamera, images: u32, mbit_per_s: f64) -> anyhow::Result<
     // A gap after each packet gives the wanted rate. Every camera has a longest gap,
     // so it may send faster than wanted.
     let ticks_per_s = nodes.integer_node("GevTimestampTickFrequency")?.value()? as f64;
-    let mut gap = nodes.integer_node("GevSCPD")?;
+    let gap = nodes.integer_node("GevSCPD")?;
     let wanted_gap = PACKET_SIZE as f64 * 8.0 / (mbit_per_s * 1e6) * ticks_per_s;
     gap.set_value((wanted_gap as i64).min(gap.max()?))?;
 

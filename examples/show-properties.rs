@@ -1,5 +1,3 @@
-use pylon_shimload::HasProperties;
-
 fn main() -> anyhow::Result<()> {
     for device in pylon_shimload::enumerate_devices()? {
         println!(
