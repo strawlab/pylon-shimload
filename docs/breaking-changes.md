@@ -52,6 +52,26 @@ anyway.
 
 ## Crate 0.2
 
+### Parameter nodes borrow from their node map
+
+`IntegerNode`, `FloatNode`, `BooleanNode`, `EnumNode` and `CommandNode` refer to
+a node in the node map they came from, but do not borrow from it. A node can
+therefore be used after its camera was dropped, which crashes in safe code:
+
+```rust
+let node = {
+    let cam = create_first_device()?;
+    cam.open()?;
+    cam.node_map()?.integer_node("Width")?
+};
+node.value()?; // segmentation fault
+```
+
+The same holds for the nodes of `GrabResult::chunk_data_node_map()` once the
+grab result is dropped or reused. Give the node types the lifetime of the node
+map (`IntegerNode<'parent>`), so that the compiler refuses this. Using a node
+after `InstantCamera::close()` is fine, it returns an error.
+
 ### `ShimInfo::build_info` becomes `String`
 
 It is `Option<String>` only because ABI 1 shims may lack the build info. This
@@ -78,6 +98,9 @@ Windows has no such convention, so a name has to be chosen there.
 
 ## Not breaking, but related
 
+- A `GrabResult` does not keep the pylon runtime alive, as `InstantCamera` and
+  `DeviceInfo` do, so it can be destroyed after the runtime was terminated. No
+  crash was seen from this, but it should hold a runtime lease, too.
 - The loader checks the table size before the ABI version. A shim of an older
   ABI with a smaller table is therefore reported as "table too small" and not
   as "incompatible ABI version". Checking the version first can be done at any
