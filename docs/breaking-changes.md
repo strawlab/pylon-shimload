@@ -55,9 +55,6 @@ None are waiting at the moment.
 
 These can go into any release.
 
-- CI only checks the formatting and that the tests compile. The unit tests and
-  `tests/default_shim_path.rs` need no shim, so CI can run them. Add clippy and
-  `cargo semver-checks`, too.
 - A shim for tests: an API table that is written in Rust, keeps a list of the
   objects that exist, and fails a test when one is used after it was
   destroyed, destroyed twice, or never destroyed. The crate can then be tested
