@@ -8,13 +8,14 @@
 use std::ffi::{OsString, c_char, c_int, c_void};
 use std::sync::{Mutex, OnceLock};
 
+use crate::ffi::{self, CError};
 use crate::{EXPECTED_CABI_VERSION, PylonError, ShimError};
 
-// Convenience alias used in type signatures below.
-type Err = *const c_char; // NULL = ok, non-NULL = malloc'd error string
-
-/// All function pointers resolved from the shim.  Fields are `pub(crate)`
-/// so that `lib.rs` can call them directly.
+/// All function pointers resolved from the shim.  These are called through the
+/// wrappers in [`crate::ffi`].
+///
+/// This must match `struct pylon_cabi_api` in the C header, where every C++
+/// object is a `void *`.  Here each kind of object has its own type.
 #[repr(C)]
 pub(crate) struct ShimApi {
     pub abi_version: u32,
@@ -30,133 +31,185 @@ pub(crate) struct ShimApi {
     pub pylon_get_version: unsafe extern "C" fn(*mut u32, *mut u32, *mut u32, *mut u32),
 
     // --- TlFactory ---
-    pub tl_factory_create_first_device: unsafe extern "C" fn(*mut *mut c_void) -> Err,
-    pub tl_factory_create_device: unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> Err,
+    pub tl_factory_create_first_device: unsafe extern "C" fn(*mut *mut ffi::Camera) -> CError,
+    pub tl_factory_create_device:
+        unsafe extern "C" fn(*const ffi::DeviceInfo, *mut *mut ffi::Camera) -> CError,
     pub tl_factory_enumerate_devices:
-        unsafe extern "C" fn(*mut *mut *mut c_void, *mut usize) -> Err,
+        unsafe extern "C" fn(*mut *mut *mut ffi::DeviceInfo, *mut usize) -> CError,
 
     // --- CInstantCamera ---
-    pub instant_camera_destroy: unsafe extern "C" fn(*mut c_void),
+    pub instant_camera_destroy: unsafe extern "C" fn(*mut ffi::Camera),
     pub instant_camera_get_device_info:
-        unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> Err,
-    pub instant_camera_open: unsafe extern "C" fn(*mut c_void) -> Err,
-    pub instant_camera_is_open: unsafe extern "C" fn(*const c_void, *mut c_int) -> Err,
-    pub instant_camera_close: unsafe extern "C" fn(*mut c_void) -> Err,
-    pub instant_camera_start_grabbing: unsafe extern "C" fn(*mut c_void) -> Err,
-    pub instant_camera_stop_grabbing: unsafe extern "C" fn(*mut c_void) -> Err,
-    pub instant_camera_is_grabbing: unsafe extern "C" fn(*const c_void) -> c_int,
+        unsafe extern "C" fn(*const ffi::Camera, *mut *mut ffi::DeviceInfo) -> CError,
+    pub instant_camera_open: unsafe extern "C" fn(*mut ffi::Camera) -> CError,
+    pub instant_camera_is_open: unsafe extern "C" fn(*const ffi::Camera, *mut c_int) -> CError,
+    pub instant_camera_close: unsafe extern "C" fn(*mut ffi::Camera) -> CError,
+    pub instant_camera_start_grabbing: unsafe extern "C" fn(*mut ffi::Camera) -> CError,
+    pub instant_camera_stop_grabbing: unsafe extern "C" fn(*mut ffi::Camera) -> CError,
+    pub instant_camera_is_grabbing: unsafe extern "C" fn(*const ffi::Camera) -> c_int,
     pub instant_camera_start_grabbing_with_strategy:
-        unsafe extern "C" fn(*mut c_void, c_int) -> Err,
-    pub instant_camera_start_grabbing_with_count: unsafe extern "C" fn(*mut c_void, u32) -> Err,
+        unsafe extern "C" fn(*mut ffi::Camera, c_int) -> CError,
+    pub instant_camera_start_grabbing_with_count:
+        unsafe extern "C" fn(*mut ffi::Camera, u32) -> CError,
     pub instant_camera_start_grabbing_with_count_and_strategy:
-        unsafe extern "C" fn(*mut c_void, u32, c_int) -> Err,
-    pub instant_camera_retrieve_result:
-        unsafe extern "C" fn(*mut c_void, u32, *mut c_void, c_int, *mut c_int) -> Err,
-    pub instant_camera_get_node_map: unsafe extern "C" fn(*const c_void, *mut *const c_void) -> Err,
+        unsafe extern "C" fn(*mut ffi::Camera, u32, c_int) -> CError,
+    pub instant_camera_retrieve_result: unsafe extern "C" fn(
+        *mut ffi::Camera,
+        u32,
+        *mut ffi::GrabResult,
+        c_int,
+        *mut c_int,
+    ) -> CError,
+    pub instant_camera_get_node_map:
+        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
     pub instant_camera_get_tl_node_map:
-        unsafe extern "C" fn(*const c_void, *mut *const c_void) -> Err,
+        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
     pub instant_camera_get_stream_grabber_node_map:
-        unsafe extern "C" fn(*const c_void, *mut *const c_void) -> Err,
+        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
     pub instant_camera_get_event_grabber_node_map:
-        unsafe extern "C" fn(*const c_void, *mut *const c_void) -> Err,
+        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
     pub instant_camera_get_instant_camera_node_map:
-        unsafe extern "C" fn(*const c_void, *mut *const c_void) -> Err,
+        unsafe extern "C" fn(*const ffi::Camera, *mut *const ffi::NodeMap) -> CError,
     // Present on all non-Windows platforms regardless of the `stream` feature —
     // this field must always be included to match the C ABI struct layout.
     #[cfg(not(target_os = "windows"))]
-    pub instant_camera_wait_object_fd: unsafe extern "C" fn(*const c_void, *mut c_int) -> Err,
+    pub instant_camera_wait_object_fd:
+        unsafe extern "C" fn(*const ffi::Camera, *mut c_int) -> CError,
     // Present on Windows regardless of the `stream` feature — same reason.
     #[cfg(target_os = "windows")]
-    pub instant_camera_wait_object: unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> Err,
+    pub instant_camera_wait_object:
+        unsafe extern "C" fn(*const ffi::Camera, *mut *mut ffi::WaitObject) -> CError,
 
     // --- NodeMap ---
-    pub node_map_load: unsafe extern "C" fn(*const c_void, *const c_char, usize, c_int) -> Err,
-    pub node_map_save: unsafe extern "C" fn(*const c_void, *const c_char, usize) -> Err,
+    pub node_map_load:
+        unsafe extern "C" fn(*const ffi::NodeMap, *const c_char, usize, c_int) -> CError,
+    pub node_map_save: unsafe extern "C" fn(*const ffi::NodeMap, *const c_char, usize) -> CError,
     pub node_map_load_from_string:
-        unsafe extern "C" fn(*const c_void, *const c_char, usize, c_int) -> Err,
-    pub node_map_save_to_string: unsafe extern "C" fn(*const c_void, *mut *mut c_char) -> Err,
-    pub node_map_get_boolean_parameter:
-        unsafe extern "C" fn(*const c_void, *const c_char, usize, *mut *mut c_void) -> Err,
-    pub node_map_get_integer_parameter:
-        unsafe extern "C" fn(*const c_void, *const c_char, usize, *mut *mut c_void) -> Err,
-    pub node_map_get_float_parameter:
-        unsafe extern "C" fn(*const c_void, *const c_char, usize, *mut *mut c_void) -> Err,
-    pub node_map_get_enum_parameter:
-        unsafe extern "C" fn(*const c_void, *const c_char, usize, *mut *mut c_void) -> Err,
-    pub node_map_get_command_parameter:
-        unsafe extern "C" fn(*const c_void, *const c_char, usize, *mut *mut c_void) -> Err,
+        unsafe extern "C" fn(*const ffi::NodeMap, *const c_char, usize, c_int) -> CError,
+    pub node_map_save_to_string:
+        unsafe extern "C" fn(*const ffi::NodeMap, *mut *mut c_char) -> CError,
+    pub node_map_get_boolean_parameter: unsafe extern "C" fn(
+        *const ffi::NodeMap,
+        *const c_char,
+        usize,
+        *mut *mut ffi::BooleanParameter,
+    ) -> CError,
+    pub node_map_get_integer_parameter: unsafe extern "C" fn(
+        *const ffi::NodeMap,
+        *const c_char,
+        usize,
+        *mut *mut ffi::IntegerParameter,
+    ) -> CError,
+    pub node_map_get_float_parameter: unsafe extern "C" fn(
+        *const ffi::NodeMap,
+        *const c_char,
+        usize,
+        *mut *mut ffi::FloatParameter,
+    ) -> CError,
+    pub node_map_get_enum_parameter: unsafe extern "C" fn(
+        *const ffi::NodeMap,
+        *const c_char,
+        usize,
+        *mut *mut ffi::EnumParameter,
+    ) -> CError,
+    pub node_map_get_command_parameter: unsafe extern "C" fn(
+        *const ffi::NodeMap,
+        *const c_char,
+        usize,
+        *mut *mut ffi::CommandParameter,
+    ) -> CError,
 
     // --- CBooleanParameter ---
-    pub boolean_parameter_destroy: unsafe extern "C" fn(*mut c_void),
-    pub boolean_node_get_value: unsafe extern "C" fn(*const c_void, *mut c_int) -> Err,
-    pub boolean_node_set_value: unsafe extern "C" fn(*mut c_void, c_int) -> Err,
+    pub boolean_parameter_destroy: unsafe extern "C" fn(*mut ffi::BooleanParameter),
+    pub boolean_node_get_value:
+        unsafe extern "C" fn(*const ffi::BooleanParameter, *mut c_int) -> CError,
+    pub boolean_node_set_value: unsafe extern "C" fn(*mut ffi::BooleanParameter, c_int) -> CError,
 
     // --- CIntegerParameter ---
-    pub integer_parameter_destroy: unsafe extern "C" fn(*mut c_void),
-    pub integer_node_get_unit: unsafe extern "C" fn(*const c_void, *mut *mut c_char) -> Err,
-    pub integer_node_get_value: unsafe extern "C" fn(*const c_void, *mut i64) -> Err,
-    pub integer_node_get_min: unsafe extern "C" fn(*const c_void, *mut i64) -> Err,
-    pub integer_node_get_max: unsafe extern "C" fn(*const c_void, *mut i64) -> Err,
-    pub integer_node_set_value: unsafe extern "C" fn(*mut c_void, i64) -> Err,
+    pub integer_parameter_destroy: unsafe extern "C" fn(*mut ffi::IntegerParameter),
+    pub integer_node_get_unit:
+        unsafe extern "C" fn(*const ffi::IntegerParameter, *mut *mut c_char) -> CError,
+    pub integer_node_get_value:
+        unsafe extern "C" fn(*const ffi::IntegerParameter, *mut i64) -> CError,
+    pub integer_node_get_min:
+        unsafe extern "C" fn(*const ffi::IntegerParameter, *mut i64) -> CError,
+    pub integer_node_get_max:
+        unsafe extern "C" fn(*const ffi::IntegerParameter, *mut i64) -> CError,
+    pub integer_node_set_value: unsafe extern "C" fn(*mut ffi::IntegerParameter, i64) -> CError,
 
     // --- CFloatParameter ---
-    pub float_parameter_destroy: unsafe extern "C" fn(*mut c_void),
-    pub float_node_get_unit: unsafe extern "C" fn(*const c_void, *mut *mut c_char) -> Err,
-    pub float_node_get_value: unsafe extern "C" fn(*const c_void, *mut f64) -> Err,
-    pub float_node_get_min: unsafe extern "C" fn(*const c_void, *mut f64) -> Err,
-    pub float_node_get_max: unsafe extern "C" fn(*const c_void, *mut f64) -> Err,
-    pub float_node_set_value: unsafe extern "C" fn(*mut c_void, f64) -> Err,
+    pub float_parameter_destroy: unsafe extern "C" fn(*mut ffi::FloatParameter),
+    pub float_node_get_unit:
+        unsafe extern "C" fn(*const ffi::FloatParameter, *mut *mut c_char) -> CError,
+    pub float_node_get_value: unsafe extern "C" fn(*const ffi::FloatParameter, *mut f64) -> CError,
+    pub float_node_get_min: unsafe extern "C" fn(*const ffi::FloatParameter, *mut f64) -> CError,
+    pub float_node_get_max: unsafe extern "C" fn(*const ffi::FloatParameter, *mut f64) -> CError,
+    pub float_node_set_value: unsafe extern "C" fn(*mut ffi::FloatParameter, f64) -> CError,
 
     // --- CEnumParameter ---
-    pub enum_parameter_destroy: unsafe extern "C" fn(*mut c_void),
-    pub enum_node_get_value: unsafe extern "C" fn(*const c_void, *mut *mut c_char) -> Err,
-    pub enum_node_settable_values:
-        unsafe extern "C" fn(*const c_void, *mut *mut *mut c_char, *mut usize) -> Err,
+    pub enum_parameter_destroy: unsafe extern "C" fn(*mut ffi::EnumParameter),
+    pub enum_node_get_value:
+        unsafe extern "C" fn(*const ffi::EnumParameter, *mut *mut c_char) -> CError,
+    pub enum_node_settable_values: unsafe extern "C" fn(
+        *const ffi::EnumParameter,
+        *mut *mut *mut c_char,
+        *mut usize,
+    ) -> CError,
     pub enum_node_free_settable_values: unsafe extern "C" fn(*mut *mut c_char, usize),
-    pub enum_node_set_value: unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> Err,
+    pub enum_node_set_value:
+        unsafe extern "C" fn(*mut ffi::EnumParameter, *const c_char, usize) -> CError,
 
     // --- CCommandParameter ---
-    pub command_parameter_destroy: unsafe extern "C" fn(*mut c_void),
-    pub command_node_execute: unsafe extern "C" fn(*mut c_void, c_int) -> Err,
+    pub command_parameter_destroy: unsafe extern "C" fn(*mut ffi::CommandParameter),
+    pub command_node_execute: unsafe extern "C" fn(*mut ffi::CommandParameter, c_int) -> CError,
 
     // --- CGrabResultPtr ---
-    pub new_grab_result_ptr: unsafe extern "C" fn(*mut *mut c_void) -> Err,
-    pub grab_result_ptr_destroy: unsafe extern "C" fn(*mut c_void),
-    pub grab_result_grab_succeeded: unsafe extern "C" fn(*const c_void, *mut c_int) -> Err,
-    pub grab_result_error_description: unsafe extern "C" fn(*const c_void, *mut *mut c_char) -> Err,
-    pub grab_result_error_code: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
-    pub grab_result_width: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
-    pub grab_result_height: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
-    pub grab_result_offset_x: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
-    pub grab_result_offset_y: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
-    pub grab_result_padding_x: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
-    pub grab_result_padding_y: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
-    pub grab_result_buffer: unsafe extern "C" fn(*const c_void, *mut *const u8, *mut usize) -> Err,
-    pub grab_result_payload_size: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
-    pub grab_result_buffer_size: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
-    pub grab_result_block_id: unsafe extern "C" fn(*const c_void, *mut u64) -> Err,
-    pub grab_result_time_stamp: unsafe extern "C" fn(*const c_void, *mut u64) -> Err,
-    pub grab_result_stride: unsafe extern "C" fn(*const c_void, *mut usize) -> Err,
-    pub grab_result_image_size: unsafe extern "C" fn(*const c_void, *mut u32) -> Err,
+    pub new_grab_result_ptr: unsafe extern "C" fn(*mut *mut ffi::GrabResult) -> CError,
+    pub grab_result_ptr_destroy: unsafe extern "C" fn(*mut ffi::GrabResult),
+    pub grab_result_grab_succeeded:
+        unsafe extern "C" fn(*const ffi::GrabResult, *mut c_int) -> CError,
+    pub grab_result_error_description:
+        unsafe extern "C" fn(*const ffi::GrabResult, *mut *mut c_char) -> CError,
+    pub grab_result_error_code: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
+    pub grab_result_width: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
+    pub grab_result_height: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
+    pub grab_result_offset_x: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
+    pub grab_result_offset_y: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
+    pub grab_result_padding_x: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
+    pub grab_result_padding_y: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
+    pub grab_result_buffer:
+        unsafe extern "C" fn(*const ffi::GrabResult, *mut *const u8, *mut usize) -> CError,
+    pub grab_result_payload_size: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
+    pub grab_result_buffer_size: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
+    pub grab_result_block_id: unsafe extern "C" fn(*const ffi::GrabResult, *mut u64) -> CError,
+    pub grab_result_time_stamp: unsafe extern "C" fn(*const ffi::GrabResult, *mut u64) -> CError,
+    pub grab_result_stride: unsafe extern "C" fn(*const ffi::GrabResult, *mut usize) -> CError,
+    pub grab_result_image_size: unsafe extern "C" fn(*const ffi::GrabResult, *mut u32) -> CError,
     pub grab_result_get_chunk_data_node_map:
-        unsafe extern "C" fn(*const c_void, *mut *const c_void) -> Err,
+        unsafe extern "C" fn(*const ffi::GrabResult, *mut *const ffi::NodeMap) -> CError,
 
     // --- CDeviceInfo ---
-    pub device_info_destroy: unsafe extern "C" fn(*mut c_void),
-    pub device_info_clone: unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> Err,
+    pub device_info_destroy: unsafe extern "C" fn(*mut ffi::DeviceInfo),
+    pub device_info_clone:
+        unsafe extern "C" fn(*const ffi::DeviceInfo, *mut *mut ffi::DeviceInfo) -> CError,
     pub device_info_get_property_names:
-        unsafe extern "C" fn(*const c_void, *mut *mut *mut c_char, *mut usize) -> Err,
+        unsafe extern "C" fn(*const ffi::DeviceInfo, *mut *mut *mut c_char, *mut usize) -> CError,
     pub device_info_free_property_names: unsafe extern "C" fn(*mut *mut c_char, usize),
-    pub device_info_get_property_value:
-        unsafe extern "C" fn(*const c_void, *const c_char, usize, *mut *mut c_char) -> Err,
-    pub device_info_get_model_name: unsafe extern "C" fn(*const c_void, *mut *mut c_char) -> Err,
+    pub device_info_get_property_value: unsafe extern "C" fn(
+        *const ffi::DeviceInfo,
+        *const c_char,
+        usize,
+        *mut *mut c_char,
+    ) -> CError,
+    pub device_info_get_model_name:
+        unsafe extern "C" fn(*const ffi::DeviceInfo, *mut *mut c_char) -> CError,
 
     // --- WaitObject (Windows) ---
     // Always present on Windows to match the C ABI layout.
     #[cfg(target_os = "windows")]
-    pub wait_object_destroy: unsafe extern "C" fn(*mut c_void),
+    pub wait_object_destroy: unsafe extern "C" fn(*mut ffi::WaitObject),
     #[cfg(target_os = "windows")]
-    pub wait_object_wait: unsafe extern "C" fn(*const c_void, u64, *mut c_int) -> Err,
+    pub wait_object_wait: unsafe extern "C" fn(*const ffi::WaitObject, u64, *mut c_int) -> CError,
 }
 
 pub(crate) struct Shim {
@@ -363,30 +416,6 @@ pub(crate) fn shim_or_err() -> Result<&'static Shim, PylonError> {
     }
     let shim = load_shim(default_path.clone())?;
     Ok(SHIM.get_or_init(|| shim))
-}
-
-/// Converts a shim error return value into a PylonResult.
-/// Frees the error string via the shim's own free function.
-pub(crate) fn check_err(err: *const std::ffi::c_char) -> Result<(), String> {
-    if err.is_null() {
-        Ok(())
-    } else {
-        let s = unsafe { std::ffi::CStr::from_ptr(err) }
-            .to_string_lossy()
-            .into_owned();
-        unsafe { (shim().pylon_cxx_free_str)(err as *mut _) };
-        Err(s)
-    }
-}
-
-/// Reads a malloc-allocated C string returned by the shim, frees it,
-/// and returns the Rust String.
-pub(crate) unsafe fn take_str(ptr: *mut std::ffi::c_char) -> String {
-    unsafe {
-        let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
-        (shim().pylon_cxx_free_str)(ptr);
-        s
-    }
 }
 
 #[cfg(test)]
