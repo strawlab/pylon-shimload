@@ -58,8 +58,153 @@ node.value()?; // segmentation fault
 
 The same holds for the nodes of `GrabResult::chunk_data_node_map()` once the
 grab result is dropped or reused. Give the node types the lifetime of the node
-map (`IntegerNode<'parent>`), so that the compiler refuses this. Using a node
-after `InstantCamera::close()` is fine, it returns an error.
+map (`IntegerNode<'parent>`), so that the compiler refuses this.
+
+`pylon-cxx`, from which this crate is derived, has the same gap, so it was
+there from 0.1.0 on.
+
+What was seen with pylon 7.3.0, an emulated camera and valgrind (2026-12-25):
+
+- Using a node after its camera was dropped reads freed memory. Dropping such
+  a node without using it does not.
+- Using a node after `InstantCamera::close()` returns an error ("Node is not
+  readable"), and the node works again after `open()`. The next item says why
+  this is not enough to rely on.
+- The emulated camera has no chunk data, so the case of the grab result was not
+  run.
+
+How to do it:
+
+- The methods of `NodeMap<'parent>` return `IntegerNode<'parent>`, and not a
+  node with the lifetime of `&self`. A node map is often a temporary, as in
+  `cam.node_map()?.integer_node("Width")?`, and this has to go on working.
+- Make the lifetime part of the wrappers in `src/ffi.rs`, and not of each
+  public type. `get_object()` and `get_object_by_name()` return a `Handle`,
+  which says "the caller must destroy this" and was taken to mean "this
+  depends on nothing". Only a `DeviceInfo` is such a copy. A parameter depends
+  on its node map. The wrappers for objects that depend on another one should
+  return a type that carries the lifetime of that one, so that a public type
+  cannot leave it out.
+- Add a `compile_fail` doctest for each rule: a node that outlives its camera,
+  a chunk data node across `retrieve_result()`, a buffer across
+  `retrieve_result()`. These need no shim, so they run in CI.
+
+For users the change is small. Code that uses nodes as temporaries does not
+change. Code that names the types writes `IntegerNode<'_>`. The pylon backend
+of Strand Camera needed four such edits when this was tried.
+
+### Find out what `open()` and `close()` invalidate
+
+Every method of `InstantCamera` takes `&self`, also `close()`. A `NodeMap`
+borrows from the camera, but the compiler lets `close()` be called while one
+exists. This is sound only if the node maps live as long as the camera object.
+
+With the emulated camera they do. The node maps and their nodes are the same
+objects before `Open()`, while open, after `Close()` and after a second
+`Open()`, and they are freed when the camera is destroyed. pylon does not
+promise this. Its header only says that a device must be attached for
+`GetNodeMap()`, and open for `GetStreamGrabberNodeMap()`. A GigE or USB camera
+reads its node map from the device when it is opened, and may free it when it
+is closed.
+
+Before 0.2, check a real GigE camera and a real USB camera: keep a `NodeMap`
+and a node across `close()` and `open()`, use both in each state, and run this
+under valgrind. (ASan cannot be used, because pylon loads its USB library with
+`RTLD_DEEPBIND`.) If anything is freed, `open()` and `close()` have to take
+`&mut self`, so that no node map and no node exists across them. If nothing is
+freed, keep `&self` and write here what was tested.
+
+### Say which types can be shared between threads
+
+What may be sent to another thread is decided by the `unsafe impl Send` lines
+in `src/ffi.rs` and a comment. Write the contract down for each public type,
+with the sentence in pylon's headers that it rests on, and check it with
+compile-time assertions: `InstantCamera` is `Send`, a node is not, and so on.
+
+Then decide whether `InstantCamera` should be `Sync`. pylon documents the
+methods of `CInstantCamera` as synchronized by the camera's own lock, and
+`RetrieveResult()` as holding that lock only "while not waiting". As
+`InstantCamera` is not `Sync`, a program with one thread that grabs and one
+that sets parameters puts the camera in a `Mutex`, and holds the mutex during
+`retrieve_result()`. Setting a parameter then waits until the next frame
+arrives, or until the timeout if none does. A camera that is `Sync` needs no
+mutex.
+
+Two things to check first. Two threads could then use the same node map at the
+same time, each through its own `NodeMap`, so the lock of the GenApi node map
+must be enough for that. And the `RefCell` fields of the `stream` feature are
+in the way, which the next item removes. Adding `Sync` is not a breaking
+change by itself.
+
+### A stream type of its own
+
+With the `stream` feature, `InstantCamera` itself implements `Stream`, and
+keeps the state for this in `RefCell` fields.
+
+- The items are `GrabResult`. An error from `retrieve_result()` ends the
+  stream in the same way as its normal end. The items should be
+  `PylonResult<GrabResult>`.
+- `poll_next()` panics in three cases: if `start_grabbing()` was called
+  outside a tokio runtime, if the file descriptor reports an error, and if a
+  grab result cannot be allocated.
+- `start_grabbing()` registers the file descriptor only if a tokio runtime is
+  current at that moment, so the same call does different things depending on
+  where it is made.
+- `AsyncFd::new()` is deprecated in current tokio (1.54 has this, 1.52 does
+  not) as unsound, because the file descriptor can be closed while it is
+  registered. Use `AsyncFd::register()`,
+  and make sure the registration ends before the camera is destroyed.
+- On Windows (from reading the code, it was not run): the thread that waits
+  keeps the waker of the first poll only. A new `WaitObject` is allocated on
+  every poll. The thread is never joined, spins while a result waits in the
+  queue, and blocks for ever once grabbing has stopped.
+
+Add a type for the stream, which borrows the camera and owns the registration,
+for example from `InstantCamera::stream()`. The camera then has no fields for
+it. Either repair the Windows version or remove it until it is needed.
+
+### Remove `runtime::shutdown()`
+
+It can never terminate pylon. While a camera, a device info or a guard
+exists, it returns an error. When none exists, the last one that was dropped
+has already terminated pylon, and `shutdown()` returns `Ok(())` without doing
+anything. Dropping the last handle or guard is the deterministic teardown.
+
+`RuntimeState::initialized` is always equal to `leases > 0`, and
+`RuntimeLease::active` is always true. Remove both with it.
+
+### Errors
+
+- `ShimCallFailed::callsite` always names a line in this crate's own
+  `src/lib.rs`, with the path it had on the machine that compiled it. The
+  public methods are not `#[track_caller]`, so the caller that is tracked is
+  the public method. Remove the field, as `op` says the same.
+- `Display` wraps every message in `PylonError(...)` and prints a `ShimError`
+  with `{:?}`. `ShimError` implements neither `Display` nor `Error`.
+- `DlOpenFailed::source` is a `String`. A field of this name is expected to be
+  the error that `Error::source()` returns, which is not implemented.
+- `From<std::io::Error>` and `From<std::str::Utf8Error>` turn these errors
+  into `Msg` and lose what they were.
+- A caller cannot tell a timeout from a removed device or from a node that is
+  not writable, except by reading the message. This needs the shim to say
+  which it was, see ABI 2.
+
+### Smaller changes to the API
+
+- `set_value()` of the nodes takes `&mut self`. Everything else that changes
+  the camera takes `&self`, also `CommandNode::execute()`. Use `&self`.
+- `NodeMap::load_from_string()` takes a `String`. It should take `&str`.
+- `HasProperties` is a trait with one implementor. Make its two methods
+  inherent methods of `DeviceInfo`.
+- `InstantCamera::get_grab_result_fd()`: drop the `get_`.
+- `GrabResult::buffer_size()` is documented as the capacity of the buffer, but
+  returns the image size (the shim calls `GetImageSize()`, as `pylon-cxx`
+  does). Remove it until the shim has the real one.
+- `GrabResult::stride()` returns 0 if pylon cannot compute the stride, because
+  the shim ignores the result of `GetStride()`. Return an error or an `Option`.
+- `DeviceInfo::clone()` panics if the shim reports an error.
+- `PylonVersion` only derives `Debug`. Add `Clone`, `Copy`, `PartialEq`, `Eq`
+  and `Display`.
 
 ### Shim errors name the shim's build
 
@@ -83,10 +228,101 @@ Windows has no such convention, so a name has to be chosen there.
 This has to be released before the first shim of ABI 2 is. Otherwise shims of
 both ABI versions compete for the unversioned name.
 
+## Proposed: let the API table grow within an ABI version
+
+This would change rule 2 of the policy. It is not decided.
+
+Rule 2 says the table does not grow, because the crate refuses a shim whose
+table is smaller than it expects. That is true of the crate, but it is the
+crate that can change. Every released crate (0.1.0 to 0.1.2) only refuses a
+table that is *smaller* than its own. So a newer shim can add functions at the
+end of the table, and all released crates still load it.
+
+What is left is a newer crate with an older shim. The crate can accept every
+table that is at least as large as the one of 0.1.0, and check each added
+function when it is used: `op!` compares the offset of the field with
+`struct_size`, and returns an error that says the shim is too old for this
+function. That is the behaviour rule 2 asks for, without a separate symbol for
+every function.
+
+With this, functions like the pixel type of a grab result (see ABI 2) need no
+new ABI version. A function that is removed or changed still does.
+
 ## Shim ABI 2
 
 Nothing here is urgent. These changes come with a breaking release of the crate
 after 0.2.
+
+### Only objects that own themselves cross the ABI
+
+ABI 1 gives out two kinds of pointers that depend on another object: node maps,
+which belong to a camera or a grab result, and parameters, which refer to a
+node in a node map. Every missing lifetime in the crate is about one of these,
+and a user of the shim from another language has no compiler to help at all.
+
+Give out only cameras, device infos and grab results. Access a node with one
+call that names the owner, the node map and the node, for example
+`instant_camera_node_get_integer(camera, which_map, name, name_len, &out)`,
+and the same for a grab result and its chunk data. The shim looks up the node
+map and the node each time, so nothing can be stale. In Rust a node is then
+the borrowed owner and a name.
+
+This removes the node map pointers, the five parameter classes and their
+destroy functions. It costs one lookup of a name per access, which the
+constructor of a parameter does now. Code that makes a node for every access,
+as `cam.node_map()?.integer_node("Width")?.value()` does, is not slower.
+
+### A status code and a kind of error
+
+Fallible functions return null or an error message. The message is made with
+`strdup()`, which returns null if memory is exhausted, and null means success.
+Return an integer status, and give the message through an output argument.
+
+The status should say what kind of error it was: a timeout, a node that is not
+readable or writable, a value out of range, a removed device, exhausted
+memory, or an exception that is not from pylon. The crate can then have an
+error variant for each, see "Errors" above.
+
+### No exception leaves the shim
+
+`pylon_initialize()`, `pylon_terminate()`, `pylon_get_version()`,
+`instant_camera_is_grabbing()` and the destroy functions do not catch
+exceptions. If `PylonInitialize()` throws, the exception unwinds into Rust,
+which is undefined behaviour. Every function in the table should catch, and
+`pylon_initialize()` should be able to report an error. One function template
+that wraps the body is easier to check than the `SHIM_TRY` and `SHIM_CATCH`
+macros.
+
+### One definition of the API table
+
+The list of functions is written four times by hand: as prototypes in the
+header, as the struct in the header, as the initializer in
+`libpylon-cabi.cc`, and as `ShimApi` in `src/shim_loader.rs`. The initializer
+has no names, so two functions of the same type that change places, for
+example `integer_node_get_min` and `integer_node_get_max`, still compile.
+
+- Write the list once in the shim (an X-macro, or at least designated
+  initializers) and generate the others from it.
+- Give the table the same layout on every platform. Now some fields exist
+  only on Windows or only elsewhere, in the middle of the table. A function
+  that a platform lacks should be a null pointer.
+- Export only `pylon_shim_get_api()` and `pylon_cabi_build_info()`, and build
+  with hidden visibility. The prototypes of the single functions and the list
+  of exports in `build-windows-cross.sh` are then not needed.
+
+### Functions to add
+
+With the proposal above these need no new ABI version, but they are listed
+here because they change the shim.
+
+- The pixel type of a grab result. Without it a program has to read the
+  `PixelFormat` node, which says what the camera is set to now and not what
+  the frame is.
+- The real size of the buffer of a grab result, see `buffer_size()` above.
+- The number of images that were skipped.
+- String nodes (`CStringParameter`), for example for `DeviceUserID`.
+- Whether a node is readable and writable.
+- Whether the device was removed.
 
 ### Require the build info
 
@@ -121,9 +357,39 @@ anyway.
 
 ## Not breaking, but related
 
+These can go into a 0.1 release.
+
 - A `GrabResult` does not keep the pylon runtime alive, as `InstantCamera` and
-  `DeviceInfo` do, so it can be destroyed after the runtime was terminated. No
-  crash was seen from this, but it should hold a runtime lease, too.
+  `DeviceInfo` do, so it can be used and destroyed after the runtime was
+  terminated. With the emulated camera valgrind finds nothing wrong with
+  this, but it should hold a runtime lease, too.
+- `GrabResult::new()` panics if the shim cannot be loaded, because it is the
+  only constructor that does not acquire the runtime first. The runtime lease
+  of the item above also repairs this.
+- `src/runtime.rs` is an old copy of `src/runtime_impl.rs`. It is not compiled,
+  but it is in the published package. Delete it.
+- In `InstantCamera`, the field `handle` is declared before `fd`, so with the
+  `stream` feature the camera closes its file descriptor before tokio stops
+  watching it. Declare `fd` first.
+- `version()` initializes pylon and terminates it again if nothing else holds
+  the runtime. `GetPylonVersion()` needs neither.
+- CI only checks the formatting and that the tests compile. The unit tests and
+  `tests/default_shim_path.rs` need no shim, so CI can run them. Add clippy and
+  `cargo semver-checks`, too.
+- The types of the parameter nodes do not say in their documentation that a
+  node must not be used after its camera. Until 0.2 this is only written here
+  and in a comment in `src/ffi.rs`.
+- A shim for tests: an API table that is written in Rust, keeps a list of the
+  objects that exist, and fails a test when one is used after it was
+  destroyed, destroyed twice, or never destroyed. The crate can then be tested
+  in CI without pylon, including the order in which objects are destroyed.
+- A test of the layout: the header is plain C and needs no pylon, so CI can
+  compile it and compare `sizeof` and `offsetof` of the table with
+  `ShimApi`.
+- A table in the header that says, for every pointer a function gives out, who
+  destroys it and what makes it invalid. The row for a parameter would have
+  read "invalid when the camera is destroyed", which is the rule the crate did
+  not have.
 - The shim's source has no export annotations. The Windows build lists the
   exported functions by hand in `libpylon-cabi/build-windows-cross.sh`, so a new
   optional symbol is easily forgotten there. Add an export macro
