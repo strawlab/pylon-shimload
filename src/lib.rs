@@ -214,8 +214,9 @@ pub enum GrabStrategy {
 ///
 /// Most callers do not need this module — the runtime initializes
 /// automatically on the first call to [`enumerate_devices`],
-/// [`create_first_device`], or [`create_device`], and shuts down when
-/// the last [`InstantCamera`] or [`DeviceInfo`] is dropped.
+/// [`create_first_device`], [`create_device`], or [`GrabResult::new`], and
+/// shuts down when the last [`InstantCamera`], [`DeviceInfo`] or
+/// [`GrabResult`] is dropped.
 ///
 /// Use this module when you need explicit control: early initialization,
 /// keeping the runtime alive between handle lifetimes, or deterministic
@@ -227,9 +228,10 @@ pub mod runtime {
     ///
     /// Most callers do not need this type.  The runtime is initialized
     /// automatically on the first call to [`crate::enumerate_devices`],
-    /// [`crate::create_first_device`], or [`crate::create_device`], and is
-    /// kept alive as long as any [`crate::InstantCamera`] or
-    /// [`crate::DeviceInfo`] remains in scope.
+    /// [`crate::create_first_device`], [`crate::create_device`], or
+    /// [`crate::GrabResult::new`], and is kept alive as long as any
+    /// [`crate::InstantCamera`], [`crate::DeviceInfo`] or
+    /// [`crate::GrabResult`] remains in scope.
     ///
     /// Obtain one via [`init`].
     pub use crate::runtime_impl::RuntimeGuard;
@@ -265,7 +267,8 @@ pub mod runtime {
     /// Explicitly terminates the Pylon runtime.
     ///
     /// Returns an error if any [`crate::InstantCamera`], [`crate::DeviceInfo`],
-    /// or [`RuntimeGuard`] is still alive.  Intended for use alongside
+    /// [`crate::GrabResult`] or [`RuntimeGuard`] is still alive.  Intended for
+    /// use alongside
     /// [`init`] when deterministic teardown is required.
     ///
     /// Under normal usage the runtime terminates automatically when the last
@@ -898,14 +901,22 @@ pub struct GrabResult {
     /// data node map.
     epoch: Epoch,
     handle: Handle<ffi::GrabResult>,
+    /// Kept last so that runtime lease outlives native pointer drops.
+    _runtime: runtime_impl::RuntimeLease,
 }
 
 impl GrabResult {
     /// Allocates an empty grab result.
+    ///
+    /// Initializes the Pylon runtime if needed. The grab result keeps the
+    /// runtime alive, so it can be used after its camera was dropped.
     pub fn new() -> PylonResult<Self> {
+        // This also loads the shim, and returns an error if that fails.
+        let runtime = runtime_impl::acquire_runtime()?;
         Ok(GrabResult {
             epoch: Epoch::new(),
             handle: ffi::create(op!(new_grab_result_ptr))?,
+            _runtime: runtime,
         })
     }
 

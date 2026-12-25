@@ -372,13 +372,6 @@ anyway.
 
 These can go into a 0.1 release.
 
-- A `GrabResult` does not keep the pylon runtime alive, as `InstantCamera` and
-  `DeviceInfo` do, so it can be used and destroyed after the runtime was
-  terminated. With the emulated camera valgrind finds nothing wrong with
-  this, but it should hold a runtime lease, too.
-- `GrabResult::new()` panics if the shim cannot be loaded, because it is the
-  only constructor that does not acquire the runtime first. The runtime lease
-  of the item above also repairs this.
 - `src/runtime.rs` is an old copy of `src/runtime_impl.rs`. It is not compiled,
   but it is in the published package. Delete it.
 - In `InstantCamera`, the field `handle` is declared before `fd`, so with the

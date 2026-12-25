@@ -1,7 +1,7 @@
 //! The default shim path is state of the whole process, so this file has only
 //! one test. It needs no shim.
 
-use pylon_shimload::{PylonError, set_default_shim_path, shim_info, shim_path};
+use pylon_shimload::{GrabResult, PylonError, set_default_shim_path, shim_info, shim_path};
 
 #[test]
 fn default_shim_path_is_loaded_unless_overridden() {
@@ -18,5 +18,12 @@ fn default_shim_path_is_loaded_unless_overridden() {
     match shim_info() {
         Err(PylonError::DlOpenFailed { path, .. }) => assert_eq!(path, given),
         other => panic!("expected DlOpenFailed, got {other:?}"),
+    }
+    // This once panicked, as the only constructor that did not load the shim
+    // in a way that can fail.
+    match GrabResult::new() {
+        Err(PylonError::DlOpenFailed { path, .. }) => assert_eq!(path, given),
+        Err(other) => panic!("expected DlOpenFailed, got {other:?}"),
+        Ok(_) => panic!("expected DlOpenFailed, got a grab result"),
     }
 }
