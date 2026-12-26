@@ -1,7 +1,7 @@
 # pylon-shimload
 
-Rust wrapper of the Pylon libraries for Basler cameras using a pure C ABI shim
-library.
+Minimal Rust wrapper of the Pylon libraries for Basler cameras, using a thin, pure
+C ABI shim library.
 
 The crate dynamically loads a C ABI shim library at runtime, which in turn loads
 the Pylon library. This allows the crate to be used without linking to the Pylon
