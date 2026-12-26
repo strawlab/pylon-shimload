@@ -65,21 +65,22 @@ RUN curl --show-error --fail --silent --location "${MACOS_SDK_URL}" -o /tmp/sdk.
 
 # This is an internal URL and not generally accessible. It is the pylon Camera
 # Software Suite installer for macOS from Basler's website.
-ARG PYLON_DMG_URL=https://internal-static.strawlab.org/software/pylon/pylon_7_3_1_0011.dmg
-ARG PYLON_DMG_SHA256=4ac955c85132a755c17e448dd9b55ebd2cbe2a7c7a0c29cd7850ade31ea310a3
+ARG PYLON_DMG_URL=https://internal-static.strawlab.org/software/pylon/pylon-26.11.2.dmg
+ARG PYLON_DMG_SHA256=4e5aadc41edea052a0244b5a7793e4a7718f6b90f7b49de6e4580c3282e8f5fd
 
 # Download + verify the installer, then unpack pylon.framework from it. The
 # disk image holds an installer package (a xar archive), whose payload is a
-# gzip-compressed cpio archive of the framework.
+# gzip-compressed cpio archive of the framework. 7z decompresses the payload
+# and names the result "Payload~".
 RUN mkdir /tmp/pylon && cd /tmp/pylon \
     && curl --show-error --fail --silent "${PYLON_DMG_URL}" -o pylon.dmg \
     && echo "${PYLON_DMG_SHA256}  pylon.dmg" | sha256sum -c - \
-    && 7z x -y -odmg pylon.dmg > /dev/null \
-    && PKG="$(find dmg -name 'pylon-*.pkg' | head -n 1)" \
+    && 7z x -y -odmg pylon.dmg '*/pylon_framework.pkg' > /dev/null \
+    && PKG="$(find dmg -name pylon_framework.pkg)" \
     && test -n "${PKG}" \
-    && 7z x -y -opkg "${PKG}" pylon-core-framework.pkg/Payload > /dev/null \
-    && mkdir /opt/pylon-macos && cd /opt/pylon-macos \
-    && gzip -dc /tmp/pylon/pkg/pylon-core-framework.pkg/Payload | cpio -idm --quiet \
+    && 7z x -y -opkg "${PKG}" > /dev/null \
+    && mkdir root && (cd root && cpio -idm --quiet < '../pkg/Payload~') \
+    && mv root/Library/Frameworks /opt/pylon-macos \
     && test -f /opt/pylon-macos/pylon.framework/Headers/PylonIncludes.h \
     && test -e /opt/pylon-macos/pylon.framework/Libraries/libpylonbase.dylib \
     && rm -rf /tmp/pylon

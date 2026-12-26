@@ -46,6 +46,10 @@ ifeq ($(UNAME_S),Darwin)
               -I$(PYLON_INC)/GenICam \
               -Iinclude
 
+  # The names of the GenICam libraries contain their version, which depends on
+  # the version of pylon.
+  GENICAM  := $(wildcard $(PYLON_LIB)/libGCBase_*.dylib $(PYLON_LIB)/libGenApi_*.dylib)
+
   # libpylonbase install name uses @rpath/pylon.framework/..., so rpath must
   # point to the parent directory of the framework, not the Libraries dir.
   LDFLAGS  := -dynamiclib \
@@ -54,8 +58,7 @@ ifeq ($(UNAME_S),Darwin)
               -Wl,-rpath,$(PYLON_FW)/.. \
               -lpylonbase \
               -lpylonutility \
-              -lGCBase_gcc_v3_1_Basler_pylon \
-              -lGenApi_gcc_v3_1_Basler_pylon
+              $(GENICAM)
 
   OUT := libpylon-cabi.dylib
 else

@@ -34,8 +34,8 @@ FROM debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da5
 # This is an internal URL and not generally accessible. It is the full pylon
 # Camera Software Suite installer for Windows from Basler's website. (The
 # "pylon Runtime" installer does not contain the SDK.)
-ARG PYLON_EXE_URL=https://internal-static.strawlab.org/software/pylon/Basler_pylon_7.3.0.27189.exe
-ARG PYLON_EXE_SHA256=1673043bbed7ba1c61cae88458bdf12a3fcf845888abf8004277f4784758351f
+ARG PYLON_EXE_URL=https://internal-static.strawlab.org/software/pylon/Basler%20pylon%2026.11.2.exe
+ARG PYLON_EXE_SHA256=247b1706d4c847eaafa18edca6e9e967d8a707a8b4783c84b2764490215c1b54
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -71,7 +71,8 @@ RUN curl --show-error --fail --silent --location "${CARGO_XWIN_URL}" -o /tmp/car
 
 # Download + verify the installer, then unpack the SDK from it. The installer
 # is a WiX Burn bundle: a cabinet holding one .msi per component. The bundle's
-# manifest (the file "0") gives the name of each numbered payload.
+# manifest (the file "0") gives the name of each numbered payload. The SDK is in
+# two of them: one for pylon and one for GenICam.
 COPY libpylon-cabi/burn-extract.py /work/burn-extract.py
 RUN mkdir /tmp/pylon && cd /tmp/pylon \
     && curl --show-error --fail --silent "${PYLON_EXE_URL}" -o pylon.exe \
@@ -79,12 +80,16 @@ RUN mkdir /tmp/pylon && cd /tmp/pylon \
     && python3 -I /work/burn-extract.py pylon.exe ux.cab attached.cab \
     && rm pylon.exe \
     && 7z x -y -oux ux.cab 0 > /dev/null \
-    && SDK_PAYLOAD="$(tr '>' '\n' < ux/0 | sed -n 's/.*FilePath="SDKs_x64\.msi".*SourcePath="\([^"]*\)".*/\1/p')" \
-    && test -n "${SDK_PAYLOAD}" \
-    && 7z x -y attached.cab "${SDK_PAYLOAD}" > /dev/null \
-    && msiextract -C sdk "${SDK_PAYLOAD}" > /dev/null \
+    && for MSI in PylonCppSdk GenApiSdk; do \
+           PAYLOAD="$(tr '>' '\n' < ux/0 | sed -n 's/.*FilePath="'"${MSI}"'\.msi".*SourcePath="\([^"]*\)".*/\1/p')" \
+           && test -n "${PAYLOAD}" \
+           && 7z x -y attached.cab "${PAYLOAD}" > /dev/null \
+           && msiextract -C sdk "${PAYLOAD}" > /dev/null \
+           || exit 1; \
+       done \
     && DEV="$(find sdk -type d -name Development | head -n 1)" \
     && test -f "${DEV}/include/pylon/PylonIncludes.h" \
+    && test -f "${DEV}/include/GenICam.h" \
     && test -d "${DEV}/lib/x64" \
     && mv "${DEV}" /opt/pylon-dev \
     && cd / && rm -rf /tmp/pylon

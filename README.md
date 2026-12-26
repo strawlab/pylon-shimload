@@ -48,7 +48,8 @@ Suite. Pylon has no function that tells the version of the release.
 Linux (x86_64) and macOS (aarch64) are tested. Windows (x86_64) is supported
 and a precompiled shim is available, but it is less tested than the other two.
 The macOS shim is a universal library, so it also serves macOS on x86_64,
-which is the least tested of all.
+which is the least tested of all. Linux (aarch64) has only been tested with
+emulated cameras on an emulated CPU.
 
 ## Quick start
 
@@ -123,13 +124,17 @@ A shim has an ABI version, which must be the one the crate needs. It is the
 | ---------------- | -------- |
 | 0.1              | 1        |
 
+The names also contain the pylon release that a shim was built with. Install that
+release, or a later one whose C++ libraries have the same major version. A shim for
+pylon 7.3 does not work with pylon 26.11, nor the other way round.
+
 A compiled shim comes with conditions that the source code does not: see
 [Basler pylon notice](#basler-pylon-notice) below.
 
-### Linux (x86_64)
+### Linux (x86_64 and aarch64)
 
 ```bash
-SHIM_FILENAME="libpylon-cabi-v1-linux-x86_64-pylon_7.3.0.27189.so"
+SHIM_FILENAME="libpylon-cabi-v1-linux-$(uname -m)-pylon_26.11.2.so"
 SHIM_URL="https://strawlab.org/assets/libpylon-cabi/precompiled/${SHIM_FILENAME}"
 curl --fail -L -o libpylon-cabi.so "${SHIM_URL}"
 export "PYLON_CABI=$(pwd)/libpylon-cabi.so"
@@ -140,7 +145,7 @@ export "PYLON_CABI=$(pwd)/libpylon-cabi.so"
 The macOS shim is a universal library that serves both architectures.
 
 ```bash
-SHIM_FILENAME="libpylon-cabi-v1-macos-universal-pylon_7.3.1.9.dylib"
+SHIM_FILENAME="libpylon-cabi-v1-macos-universal-pylon_26.11.2.dylib"
 SHIM_URL="https://strawlab.org/assets/libpylon-cabi/precompiled/${SHIM_FILENAME}"
 curl --fail -L -o libpylon-cabi.dylib "${SHIM_URL}"
 export "PYLON_CABI=$(pwd)/libpylon-cabi.dylib"
@@ -152,7 +157,7 @@ In PowerShell. Windows libraries do not carry a `lib` prefix, so the shim is
 `pylon-cabi.dll` here.
 
 ```powershell
-$ShimFilename = "pylon-cabi-v1-windows-x86_64-pylon_7.3.0.27189.dll"
+$ShimFilename = "pylon-cabi-v1-windows-x86_64-pylon_26.11.2.dll"
 $ShimUrl = "https://strawlab.org/assets/libpylon-cabi/precompiled/$ShimFilename"
 Invoke-WebRequest -Uri $ShimUrl -OutFile pylon-cabi.dll
 $Env:PYLON_CABI = "$(Get-Location)\pylon-cabi.dll"
@@ -189,15 +194,14 @@ been renamed:
 
 ```console
 $ strings libpylon-cabi.so | grep build-info
-libpylon-cabi build-info: abi=1 pylon-sdk=7.3.0.19429 target=linux-x86_64 compiler=gcc-12.2.0 os-sdk=glibc-2.36 source=5313eb399fa8
+libpylon-cabi build-info: abi=1 pylon-sdk=12.5.2.1565 target=linux-x86_64 compiler=gcc-12.2.0 os-sdk=glibc-2.36 source=5313eb399fa8
 ```
 
 The fields are:
 
 - `abi`: the ABI version of the shim.
 - `pylon-sdk`: the version in the pylon headers the shim was compiled with,
-  which can differ in its build number from the version of the pylon
-  installer.
+  which is not the version of the pylon installer (see [Versions](#versions)).
 - `target`: the operating system and CPU the shim is for.
 - `compiler`: the compiler and its version.
 - `os-sdk`: the system headers and libraries the shim was built against:
@@ -223,9 +227,9 @@ changes that are waiting for a breaking release of either, is described in
 ### Reproducible build of the shim
 
 Reproducible builds of the shim can be done with Docker or podman, on Linux,
-for three targets:
+for these targets:
 
-- Linux (x86_64): see `libpylon-cabi/Dockerfile`.
+- Linux (x86_64 and aarch64): see `libpylon-cabi/Dockerfile`.
 - Windows (x86_64): see `libpylon-cabi/Dockerfile.windows`. This cross-compiles
   the shim on Linux with clang, so no Windows is needed to build it.
 - macOS (aarch64 and x86_64, in one universal library): see

@@ -1,30 +1,35 @@
 # syntax=docker/dockerfile:1.7
 #
-# Reproducible build of libpylon-cabi.so for linux-x86_64.
+# Reproducible build of libpylon-cabi.so for linux-x86_64 and linux-aarch64.
 #
-# The Basler pylon SDK is installed from a pinned .deb.
+# The Basler pylon SDK is unpacked from a pinned .tar.gz.
 #
 # Build (run from the repo root):
 #   docker buildx build \
+#       --platform linux/amd64 \
 #       --build-arg SOURCE_ID="$(git describe --always --dirty --abbrev=12 --exclude '*')" \
 #       --file libpylon-cabi/Dockerfile \
 #       --output type=local,dest=libpylon-cabi/out \
 #       .
 #
+# For aarch64, use `--platform linux/arm64`. A platform other than that of the
+# computer needs QEMU user emulation (the Debian package qemu-user-binfmt).
+# Always give the platform: without it, podman takes the base image that was
+# used last, which can be the one for the other platform.
+#
 # Result: libpylon-cabi/out/libpylon-cabi.so and, beside it,
 # PYLON-SHIM-NOTICE.txt. Publish the two together.
 #
-# Reproducibility: same Dockerfile + same PYLON_DEB_URL/SHA256 + same Debian
-# base tag + same SOURCE_ID => same .so.
+# Reproducibility: same Dockerfile + same platform + same Debian base tag +
+# same SOURCE_ID => same .so.
 
 # This is bookworm-20250908-slim
 FROM debian@sha256:df52e55e3361a81ac1bead266f3373ee55d29aa50cf0975d440c2be3483d8ed3 AS builder
 
 # This is an internal URL and not generally accessible. We pin to a specific
-# version for reproducibility. The .deb contains the pylon SDK and can be
+# version for reproducibility. The archives contain the pylon SDK and can be
 # downloaded from Basler's website.
-ARG PYLON_DEB_URL=https://internal-static.strawlab.org/software/pylon/pylon_7.3.0.27189-deb0_amd64.deb
-ARG PYLON_DEB_SHA256=145d69f0eb081410317a510c0033bd25037e6d2fb51d6caacee560908ab74816
+ARG PYLON_BASE_URL=https://internal-static.strawlab.org/software/pylon
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -35,13 +40,25 @@ RUN apt-get update \
            curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Download + verify + install the pylon .deb.
-RUN curl --show-error --fail --silent "${PYLON_DEB_URL}" -o /tmp/pylon.deb \
-    && echo "${PYLON_DEB_SHA256}  /tmp/pylon.deb" | sha256sum -c - \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends /tmp/pylon.deb \
-    && rm /tmp/pylon.deb \
-    && rm -rf /var/lib/apt/lists/* \
+# Download + verify pylon, then unpack the headers and the libraries. The
+# directories below lib/ belong to the pylon Viewer and other parts that the
+# shim does not use.
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+        amd64) \
+            FILE=pylon_linux-x86_64_26112.tar.gz; \
+            SHA256=7a4540988b3fa021d456fe5473926d48cdb36b87cabe5afa3966256105b6535e ;; \
+        arm64) \
+            FILE=pylon_linux-aarch64_26112.tar.gz; \
+            SHA256=7bcbeae77450f8bad859d64708c0eed6d2c0fd7cd009881be66ad9884455c119 ;; \
+        *) echo "no pylon for '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac \
+    && curl --show-error --fail --silent "${PYLON_BASE_URL}/${FILE}" -o /tmp/pylon.tar.gz \
+    && echo "${SHA256}  /tmp/pylon.tar.gz" | sha256sum -c - \
+    && mkdir /opt/pylon \
+    && tar -xzf /tmp/pylon.tar.gz -C /opt/pylon --no-same-owner \
+           --exclude='lib/*/*' include lib \
+    && rm /tmp/pylon.tar.gz \
     && test -f /opt/pylon/lib/libpylonbase.so \
     && test -d /opt/pylon/include/pylon
 

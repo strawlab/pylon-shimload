@@ -21,9 +21,9 @@ HERE="$(dirname "$0")"
 SOURCE_ID="${SOURCE_ID:-unknown}"
 CLANGXX="${CLANGXX:-clang++}"
 LLVM_LIPO="${LLVM_LIPO:-llvm-lipo}"
-# pylon 7.3 for macOS itself supports macOS 11.0 and later, on both
+# pylon 26.11 for macOS itself supports macOS 12.0 and later, on both
 # architectures.
-MACOS_MIN="${MACOS_MIN:-11.0}"
+MACOS_MIN="${MACOS_MIN:-12.0}"
 
 # The ABI version is the major version in the install name. It is read from
 # the header so that the two cannot drift apart.
@@ -67,8 +67,8 @@ mkdir "$TMP/$ARCH"
     -Wl,-rpath,/Library/Frameworks/pylon.framework/.. \
     -lpylonbase \
     -lpylonutility \
-    -lGCBase_gcc_v3_1_Basler_pylon \
-    -lGenApi_gcc_v3_1_Basler_pylon \
+    -lGCBase_gcc_v3_5_Basler_pylon_v1 \
+    -lGenApi_gcc_v3_5_Basler_pylon_v1 \
     -o "$TMP/$ARCH/$NAME" \
     "$HERE/src/libpylon-cabi.cc"
 done
