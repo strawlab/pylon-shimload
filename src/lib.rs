@@ -278,8 +278,26 @@ pub mod runtime {
     }
 }
 
+/// The version of this crate, for example "0.1.3".
+pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Pylon version information.
-#[derive(Debug)]
+///
+/// This is the version of the pylon C++ libraries, as pylon reports it. Since pylon
+/// 7.5.0, it is not the version of the pylon Software Suite: the releases 26.10.1 and
+/// 26.11.2 both report 12.5.2. Pylon has no function that tells the version of the
+/// release.
+///
+/// ```no_run
+/// # fn main() -> pylon_shimload::PylonResult<()> {
+/// let version = pylon_shimload::version()?;
+/// if (version.major, version.minor) < (12, 5) {
+///     println!("pylon {version} is older than the one of release 26.10");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PylonVersion {
     /// Major version number.
     pub major: u32,
@@ -289,6 +307,18 @@ pub struct PylonVersion {
     pub subminor: u32,
     /// Build number.
     pub build: u32,
+}
+
+impl std::fmt::Display for PylonVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let PylonVersion {
+            major,
+            minor,
+            subminor,
+            build,
+        } = self;
+        write!(f, "{major}.{minor}.{subminor}.{build}")
+    }
 }
 
 /// Returns the version of the loaded Pylon runtime.
@@ -314,6 +344,15 @@ pub struct ShimInfo {
     /// The pylon version in this string is the one the shim was compiled
     /// with. For the pylon runtime actually in use, see [`version`].
     pub build_info: Option<String>,
+}
+
+impl ShimInfo {
+    /// Returns one field of [`build_info`](Self::build_info), for example
+    /// `"pylon-sdk"`, `"source"` or `"compiler"`. The README lists all fields.
+    pub fn build_info_field(&self, name: &str) -> Option<&str> {
+        let mut fields = self.build_info.as_deref()?.split(' ');
+        fields.find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+    }
 }
 
 /// Sets the shim library to load if the `PYLON_CABI` environment variable is

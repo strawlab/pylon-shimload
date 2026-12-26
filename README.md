@@ -23,6 +23,26 @@ which is a more direct wrapper of the C++ API. The API is mostly the same, but
 some differences exist due to the C ABI shim. Porting code from pylon-cxx should
 be straightforward.
 
+## Versions
+
+A program can ask for the versions of everything that is involved:
+
+| What                                 | How                                          |
+|--------------------------------------|----------------------------------------------|
+| this crate                           | `CRATE_VERSION`                              |
+| the loaded pylon                     | `version()`                                  |
+| the ABI of the shim                  | `shim_info()?.abi_version`                   |
+| the pylon the shim was compiled with | `shim_info()?.build_info_field("pylon-sdk")` |
+| the source revision of the shim      | `shim_info()?.build_info_field("source")`    |
+| the camera                           | `device_info()?.property_value("DeviceVersion")` |
+
+None of them needs a camera, except the last. `cargo run --example show-version`
+prints the others.
+
+Since pylon 7.5.0, the C++ libraries have a version of their own, and this is what
+`version()` gives: 12.5.2 for the releases 26.10.1 and 26.11.2 of the pylon Software
+Suite. Pylon has no function that tells the version of the release.
+
 ## Platform support
 
 Linux (x86_64) and macOS (aarch64) are tested. Windows (x86_64) is supported
