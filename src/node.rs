@@ -94,12 +94,14 @@ impl GrabResult {
 
 impl<'parent> NodeMap<'parent> {
     /// Loads feature settings from a file.
+    /// Returns [`PylonError::NonUtf8Path`] if the path is not valid UTF-8.
     pub fn load<P: AsRef<std::path::Path>>(&self, path: P, validate: bool) -> PylonResult<()> {
         self.raw
             .load(op!(node_map_load), path_to_str(path.as_ref())?, validate)
     }
     /// Saves feature settings to a file, in the format described at
     /// [`save_to_string`](Self::save_to_string).
+    /// Returns [`PylonError::NonUtf8Path`] if the path is not valid UTF-8.
     pub fn save<P: AsRef<std::path::Path>>(&self, path: P) -> PylonResult<()> {
         self.raw.save(path_to_str(path.as_ref())?)
     }
@@ -301,6 +303,7 @@ impl CommandNode<'_> {
 }
 
 fn path_to_str(path: &std::path::Path) -> PylonResult<&str> {
-    path.to_str()
-        .ok_or_else(|| PylonError::Msg(format!("the path {path:?} is not valid UTF-8")))
+    path.to_str().ok_or_else(|| PylonError::NonUtf8Path {
+        path: path.to_owned(),
+    })
 }

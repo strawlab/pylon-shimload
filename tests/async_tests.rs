@@ -127,6 +127,6 @@ fn stream_needs_a_tokio_runtime() -> PylonResult<()> {
     let camera = open_camera()?;
     camera.start_grabbing(&GrabOptions::default())?;
     let err = camera.stream().err().unwrap();
-    assert!(err.to_string().contains("tokio runtime"), "{err}");
+    assert!(matches!(err, pylon_shimload::PylonError::NoTokioRuntime));
     Ok(())
 }

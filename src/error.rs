@@ -15,8 +15,30 @@ pub type PylonResult<T> = Result<T, PylonError>;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum PylonError {
-    /// A general error message produced by this crate.
-    Msg(String),
+    /// A different default was already given to [`crate::set_default_shim_path`].
+    #[non_exhaustive]
+    DefaultShimPathAlreadySet {
+        /// The requested default.
+        path: OsString,
+        /// The previously configured default, even if overridden by `PYLON_CABI`.
+        existing: OsString,
+    },
+    /// The shim was loaded before a default path was configured.
+    #[non_exhaustive]
+    ShimAlreadyLoaded {
+        /// The requested default.
+        path: OsString,
+        /// The path or library name used to load the shim.
+        loaded_path: OsString,
+    },
+    /// A feature file path cannot be passed to pylon as UTF-8.
+    #[non_exhaustive]
+    NonUtf8Path {
+        /// The original path, without lossy conversion.
+        path: std::path::PathBuf,
+    },
+    /// On Unix, a stream was requested outside a Tokio runtime.
+    NoTokioRuntime,
     /// A shim call returned an error.
     #[non_exhaustive]
     ShimCallFailed {
@@ -120,7 +142,18 @@ impl ErrorKind {
 impl fmt::Display for PylonError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            PylonError::Msg(msg) => f.write_str(msg),
+            PylonError::DefaultShimPathAlreadySet { path, existing } => write!(
+                f,
+                "cannot set the default shim path to {path:?}: it was already set to {existing:?}"
+            ),
+            PylonError::ShimAlreadyLoaded { path, loaded_path } => write!(
+                f,
+                "cannot set the default shim path to {path:?}: the shim is already loaded from {loaded_path:?}"
+            ),
+            PylonError::NonUtf8Path { path } => write!(f, "the path {path:?} is not valid UTF-8"),
+            PylonError::NoTokioRuntime => {
+                f.write_str("InstantCamera::stream() requires a Tokio runtime on Unix")
+            }
             PylonError::ShimCallFailed { op, err_str, .. } => write!(f, "{op} failed: {err_str}"),
             PylonError::InvalidShimOutput { op, detail } => {
                 write!(f, "{op} returned an invalid result: {detail}")

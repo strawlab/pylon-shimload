@@ -337,7 +337,9 @@ fn path_must_be_utf8_and_exist() -> PylonResult<()> {
     {
         use std::os::unix::ffi::OsStrExt;
         let path = std::ffi::OsStr::from_bytes(b"\xff.pfs");
-        assert!(matches!(nodes.save(path), Err(PylonError::Msg(_))));
+        assert!(
+            matches!(nodes.save(path), Err(PylonError::NonUtf8Path { path: reported, .. }) if reported == path)
+        );
     }
     Ok(())
 }

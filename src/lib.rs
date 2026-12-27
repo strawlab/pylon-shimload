@@ -282,14 +282,14 @@ impl ShimInfo {
 /// else in this crate except [`shim_path`]. It does not load the shim or check
 /// that `path` exists.
 ///
+/// Giving the same path again succeeds even after the shim is loaded.
+///
 /// # Errors
 ///
-/// Returns an error, and changes nothing, if
+/// The default stays unchanged on error.
 ///
-/// - the shim is already loaded, whichever path it was loaded from; or
-/// - a different path was already given.
-///
-/// Giving the same path again is not an error, even after the shim is loaded.
+/// - [`PylonError::DefaultShimPathAlreadySet`] if a different default was given.
+/// - [`PylonError::ShimAlreadyLoaded`] if the shim was loaded before a default was given.
 ///
 /// # Example
 ///

@@ -55,8 +55,10 @@ In the code:
 - `get_grab_result_fd()` is now `grab_result_fd()` and returns an `OwnedFd`.
 - Instead of `RuntimeGuard::new()`, use `runtime::init()`. Instead of
   `runtime::shutdown()`, drop the guard and everything else that uses pylon.
-- Patterns for errors with fields need `..`. To find out what went wrong, use
-  `PylonError::kind()` and not the message, as the messages changed.
+- Patterns for errors with fields need `..`. For errors reported by pylon,
+  use `PylonError::kind()`. For errors detected in Rust, match the variant.
+  `PylonError::Msg` has been replaced by `DefaultShimPathAlreadySet`,
+  `ShimAlreadyLoaded`, `NonUtf8Path`, and `NoTokioRuntime`.
 - `ShimInfo::build_info` is a `String` and no longer optional.
 
 ## Versions

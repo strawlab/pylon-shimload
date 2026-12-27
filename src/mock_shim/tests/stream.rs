@@ -263,3 +263,16 @@ fn dropping_a_pending_stream_releases_wait_objects_and_keeps_grabbing() {
         Ok(())
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn missing_tokio_runtime_leaves_retrieval_available() {
+    run(|| {
+        let camera = create_first_device()?;
+        camera.start_grabbing(&GrabOptions::default())?;
+        assert!(matches!(camera.stream(), Err(PylonError::NoTokioRuntime)));
+        let mut result = GrabResult::new()?;
+        assert!(camera.retrieve_result(1000, &mut result, TimeoutHandling::Return)?);
+        Ok(())
+    });
+}

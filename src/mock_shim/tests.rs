@@ -268,3 +268,31 @@ fn repeated_runtime_cycles() {
         .repeat(3)
     );
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn feature_file_errors_preserve_non_utf8_paths() {
+    use std::ffi::OsString;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStringExt;
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStringExt;
+
+    #[cfg(unix)]
+    let path = OsString::from_vec(vec![0xff]);
+    #[cfg(windows)]
+    let path = OsString::from_wide(&[0xd800]);
+
+    run(|| {
+        let camera = create_first_device()?;
+        let nodes = camera.node_map();
+        for result in [nodes.load(&path, true), nodes.save(&path)] {
+            let err = result.unwrap_err();
+            assert_eq!(err.kind(), None);
+            assert!(
+                matches!(err, crate::PylonError::NonUtf8Path { path: reported } if reported == path)
+            );
+        }
+        Ok(())
+    });
+}

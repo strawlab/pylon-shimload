@@ -50,7 +50,11 @@ static DEFAULT_PATH: Mutex<Option<OsString>> = Mutex::new(None);
 /// Implements [`crate::set_default_shim_path`].
 pub(crate) fn set_default_path(path: OsString) -> Result<(), PylonError> {
     let mut default_path = DEFAULT_PATH.lock().unwrap();
-    check_default_path(&path, default_path.as_ref(), SHIM.get().is_some())?;
+    check_default_path(
+        &path,
+        default_path.as_ref(),
+        SHIM.get().map(|shim| &shim.path),
+    )?;
     *default_path = Some(path);
     Ok(())
 }
@@ -59,17 +63,20 @@ pub(crate) fn set_default_path(path: OsString) -> Result<(), PylonError> {
 fn check_default_path(
     path: &OsString,
     given: Option<&OsString>,
-    loaded: bool,
+    loaded: Option<&OsString>,
 ) -> Result<(), PylonError> {
-    let reason = match given {
-        Some(given) if given == path => return Ok(()),
-        Some(given) => format!("it was already set to {given:?}"),
-        None if loaded => "the shim is already loaded".to_string(),
-        None => return Ok(()),
-    };
-    Err(PylonError::Msg(format!(
-        "cannot set the default shim path to {path:?}: {reason}"
-    )))
+    match (given, loaded) {
+        (Some(existing), _) if existing == path => Ok(()),
+        (Some(existing), _) => Err(PylonError::DefaultShimPathAlreadySet {
+            path: path.clone(),
+            existing: existing.clone(),
+        }),
+        (None, Some(loaded_path)) => Err(PylonError::ShimAlreadyLoaded {
+            path: path.clone(),
+            loaded_path: loaded_path.clone(),
+        }),
+        (None, None) => Ok(()),
+    }
 }
 
 /// Implements [`crate::shim_path`].
@@ -352,12 +359,18 @@ mod tests {
     #[test]
     fn default_path_is_refused_when_too_late_or_different() {
         let (a, b) = (OsString::from("a"), OsString::from("b"));
-        check_default_path(&a, None, false).unwrap();
-        check_default_path(&a, Some(&a), false).unwrap();
-        check_default_path(&a, Some(&a), true).unwrap();
-        let err = check_default_path(&a, None, true).unwrap_err();
-        assert!(err.to_string().contains("already loaded"), "{err}");
-        let err = check_default_path(&b, Some(&a), false).unwrap_err();
-        assert!(err.to_string().contains("already set"), "{err}");
+        let loaded = OsString::from("from-env");
+        check_default_path(&a, None, None).unwrap();
+        assert!(matches!(
+            check_default_path(&a, None, Some(&loaded)),
+            Err(PylonError::ShimAlreadyLoaded { path, loaded_path }) if path == a && loaded_path == loaded
+        ));
+        for loaded_path in [None, Some(&loaded)] {
+            check_default_path(&a, Some(&a), loaded_path).unwrap();
+            assert!(matches!(
+                check_default_path(&b, Some(&a), loaded_path),
+                Err(PylonError::DefaultShimPathAlreadySet { path, existing }) if path == b && existing == a
+            ));
+        }
     }
 }

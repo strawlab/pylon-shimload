@@ -8,7 +8,11 @@ fn default_shim_path_is_loaded_unless_overridden() {
     let given = std::env::temp_dir().join("no-such-directory/no-such-pylon-cabi-shim");
     set_default_shim_path(&given).unwrap();
     set_default_shim_path(&given).unwrap();
-    set_default_shim_path("another-shim").unwrap_err();
+    assert!(matches!(
+        set_default_shim_path("another-shim"),
+        Err(PylonError::DefaultShimPathAlreadySet { path, existing, .. })
+            if path == "another-shim" && existing == given
+    ));
 
     if let Some(from_env) = std::env::var_os("PYLON_CABI") {
         assert_eq!(shim_path(), from_env);

@@ -106,9 +106,7 @@ impl InstantCamera {
     /// - [`PylonError::RetrieveInProgress`] if a retrieval or stream is active.
     /// - [`PylonError::UnsupportedStreamStrategy`] for [`GrabStrategy::UpcomingImage`].
     ///   That strategy needs a blocking retrieval to keep a buffer queued.
-    ///
-    /// Except on Windows, this has to be called in a tokio runtime, and returns
-    /// an error if there is none.
+    /// - [`PylonError::NoTokioRuntime`] on Unix if called outside a Tokio runtime.
     ///
     /// # Panics
     ///
@@ -213,9 +211,7 @@ mod fd {
     impl Signal {
         pub(super) fn new(camera: &InstantCamera) -> PylonResult<Self> {
             if tokio::runtime::Handle::try_current().is_err() {
-                return Err(PylonError::Msg(
-                    "InstantCamera::stream() has to be called in a tokio runtime".to_string(),
-                ));
+                return Err(PylonError::NoTokioRuntime);
             }
             let watch = |what| ffi::watch(camera.handle.wait_object(what)?.dup_fd()?);
             Ok(Signal {
