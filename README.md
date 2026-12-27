@@ -1,5 +1,11 @@
 # pylon-shimload
 
+[![Crates.io](https://img.shields.io/crates/v/pylon-shimload.svg)](https://crates.io/crates/pylon-shimload)
+[![Documentation](https://docs.rs/pylon-shimload/badge.svg)](https://docs.rs/pylon-shimload/)
+[![Crate License](https://img.shields.io/crates/l/pylon-shimload.svg)](https://crates.io/crates/pylon-shimload)
+[![Dependency status](https://deps.rs/repo/github/strawlab/pylon-shimload/status.svg)](https://deps.rs/repo/github/strawlab/pylon-shimload)
+[![CI](https://github.com/strawlab/pylon-shimload/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/strawlab/pylon-shimload/actions/workflows/ci.yml?query=branch%3Amain)
+
 Rust wrapper of the Pylon libraries for Basler cameras, using a thin shim library
 with a pure C ABI.
 
