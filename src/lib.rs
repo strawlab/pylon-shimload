@@ -49,6 +49,8 @@
 //! To use a node in another thread, make it there: it is only a name.
 
 // Only these modules may use `unsafe`. The calls into the shim are in `ffi`.
+// On docs.rs, show which feature an item needs.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(unsafe_code)]
 
 use std::sync::{Arc, Mutex};
