@@ -7,6 +7,8 @@ use crate::{
 };
 use std::sync::Mutex;
 
+mod memory;
+
 /// The shim and runtime are process-wide. Serialize scenarios, but leave the
 /// registry unlocked between calls so a scenario can use multiple threads.
 fn run(test: impl FnOnce() -> PylonResult<()>) -> Vec<Event> {
@@ -26,6 +28,11 @@ fn run(test: impl FnOnce() -> PylonResult<()>) -> Vec<Event> {
         assert!(!o.live, "leaked {:?}: {:?}", o.kind, s.events);
     }
     assert!(!s.initialized, "runtime still initialized: {:?}", s.events);
+    assert!(
+        s.allocations.is_empty(),
+        "leaked {} allocations",
+        s.allocations.len()
+    );
     assert_eq!(s.fail_next, None, "injected failure was not reached");
     result.unwrap();
     s.events

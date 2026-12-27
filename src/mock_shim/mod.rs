@@ -6,7 +6,18 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use crate::ffi::{Camera, DeviceInfo, GrabResult};
 use crate::shim_api::{ErrorOut, ShimApi, Status};
 
+mod memory;
 mod tests;
+
+#[derive(Default)]
+enum Image {
+    #[default]
+    Normal,
+    Failed,
+    Empty,
+    Null,
+    Oversized,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -29,7 +40,7 @@ struct Object {
     storage: Arc<[u8; 4]>,
     kind: Kind,
     live: bool,
-    has_image: bool,
+    image: Option<Image>,
 }
 
 #[derive(Default)]
@@ -39,6 +50,10 @@ struct State {
     events: Vec<Event>,
     violations: Vec<String>,
     fail_next: Option<Event>,
+    allocations: Vec<memory::Allocation>,
+    list: memory::List,
+    property: memory::Property,
+    next_image: Image,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -80,7 +95,7 @@ impl State {
             storage,
             kind,
             live: true,
-            has_image: false,
+            image: None,
         });
         Some(ptr)
     }
@@ -138,6 +153,10 @@ unsafe extern "C" fn terminate() {
     }
     if s.objects.iter().any(|o| o.live) {
         s.violations.push("terminated with live objects".into());
+    }
+    if !s.allocations.is_empty() {
+        s.violations
+            .push("terminated with outstanding allocations".into());
     }
     s.initialized = false;
     s.events.push(Event::Terminate);
@@ -216,10 +235,11 @@ unsafe extern "C" fn camera_retrieve_result(
     if s.lookup(camera, Kind::Camera).is_none() {
         return 1;
     }
+    let image = std::mem::take(&mut s.next_image);
     let Some(object) = s.lookup(result, Kind::GrabResult) else {
         return 1;
     };
-    object.has_image = true;
+    object.image = Some(image);
     unsafe { out.write(1) };
     0
 }
@@ -234,19 +254,30 @@ unsafe extern "C" fn grab_result_buffer(
     let Some(object) = s.lookup(result, Kind::GrabResult) else {
         return 1;
     };
-    if !object.has_image {
-        return 1;
-    }
-    // The immutable allocation stays alive for the lifetime of the result.
+    // The normal image lives as long as the result. The malformed cases
+    // must be rejected before Rust constructs a slice.
+    let (ptr, size) = match object.image {
+        None | Some(Image::Failed) => return 1,
+        Some(Image::Normal) => (object.storage.as_ptr(), object.storage.len()),
+        Some(Image::Empty) => (std::ptr::null(), 0),
+        Some(Image::Null) => (std::ptr::null(), 1),
+        Some(Image::Oversized) => (object.storage.as_ptr(), isize::MAX as usize + 1),
+    };
     unsafe {
-        out.write(object.storage.as_ptr());
-        len.write(object.storage.len());
+        out.write(ptr);
+        len.write(size);
     }
     0
 }
 
 fn api() -> ShimApi {
     ShimApi {
+        free_string: memory::free_string,
+        free_strings: memory::free_strings,
+        free_device_list: memory::free_device_list,
+        enumerate_devices: memory::enumerate_devices,
+        device_info_get_property_names: memory::device_info_get_property_names,
+        device_info_get_property_value: memory::device_info_get_property_value,
         runtime_initialize: initialize,
         runtime_terminate: terminate,
         create_first_device,

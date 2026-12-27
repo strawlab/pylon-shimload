@@ -355,8 +355,9 @@ cargo run --example show-version
 ## Testing without pylon
 
 `cargo test --lib mock_shim` exercises the Rust wrappers through an in-process
-shim. It checks runtime initialization, object lifetimes and destruction order,
-including when initialization or object creation fails. It needs no SDK,
+shim. It checks runtime initialization, object lifetimes and destruction order.
+It also tracks allocations for strings and device lists and tests how the
+wrappers handle errors and malformed outputs. It needs no SDK,
 shared library or camera. These tests also run with `cargo test --all-features`
 in CI and can be checked locally with `cargo +nightly miri test --lib mock_shim`.
 

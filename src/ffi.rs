@@ -115,16 +115,20 @@ unsafe fn read_strings(
 ) -> PylonResult<Vec<String>> {
     let mut array = null_mut();
     let mut len = 0;
-    // SAFETY: promised by the caller. On success, `array` has `len` strings and
-    // is ours to free.
+    // SAFETY: the array has len entries and each non-null entry is a C string.
+    // The shim owns the elements and frees them together with the array.
     unsafe {
         check(name, |error| f(&mut array, &mut len, error))?;
         not_null(name, array)?;
         let strings = (0..len)
-            .map(|i| CStr::from_ptr(*array.add(i)).to_string_lossy().into_owned())
+            .map(|i| {
+                let ptr = not_null(name, *array.add(i))?;
+                Ok(CStr::from_ptr(ptr.as_ptr()).to_string_lossy().into_owned())
+            })
             .collect();
+        // Even a malformed list must be freed before returning an error.
         (shim().free_strings)(array, len);
-        Ok(strings)
+        strings
     }
 }
 
