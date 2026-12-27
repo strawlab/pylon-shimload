@@ -111,11 +111,10 @@ network is slower than that, make the image smaller.
 
 ## async stream with tokio
 
-Enable async stream support using tokio with the cargo feature `stream`.
-The included async example also needs a multi-threaded tokio runtime:
+Enable async stream support using tokio with the cargo feature `stream`. To try it:
 
 ```bash
-cargo run --example async-grab --features stream,tokio/rt-multi-thread
+cargo run --example async-grab --features stream
 ```
 
 ## Downloading a shim

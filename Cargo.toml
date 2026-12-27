@@ -8,6 +8,7 @@ authors = [
     "Falco Hirschenberger <falco.hirschenberger@gmail.com>",
 ]
 edition = "2024"
+rust-version = "1.88"
 repository = "https://github.com/strawlab/pylon-shimload"
 keywords = ["basler", "camera", "bindings", "pylon", "image"]
 categories = [
@@ -18,19 +19,20 @@ categories = [
 ]
 
 [dependencies]
-libloading = "0.9"
-tokio = { version = "1.55", features = ["rt", "macros", "net"], optional = true }
-tokio-stream = { version = "0.1.8", optional = true }
+libloading = "0.9.1"
+tokio = { version = "1.55", features = ["rt", "net"], optional = true }
+tokio-stream = { version = "0.1.19", optional = true }
 
 [package.metadata.docs.rs]
-rustdoc-args = ["--cfg", "docsrs"]
+all-features = true
 
 [dev-dependencies]
 anyhow = "1"
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread"] }
 
 [features]
 stream = ["dep:tokio", "dep:tokio-stream"]
 
 [[example]]
 name = "async-grab"
-required-features = ["stream", "tokio/rt-multi-thread"]
+required-features = ["stream"]
