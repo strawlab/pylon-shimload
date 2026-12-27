@@ -7,6 +7,7 @@ use crate::{
 };
 use std::sync::Mutex;
 
+mod concurrency;
 mod memory;
 
 /// The shim and runtime are process-wide. Serialize scenarios, but leave the

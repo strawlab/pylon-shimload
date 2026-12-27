@@ -506,12 +506,14 @@ impl InstantCamera {
     /// Returns `Ok(false)` if the camera is not grabbing, or if the timeout
     /// expires and `timeout_handling` is [`TimeoutHandling::Return`].
     ///
-    /// The old content of `grab_result` is released in every case.
+    /// The old content of `grab_result` is released when the call reaches pylon.
+    /// If another thread is already retrieving a result, the call returns
+    /// [`PylonError::RetrieveInProgress`] and leaves `grab_result` unchanged.
     ///
     /// # Errors
     ///
-    /// Only one thread at a time can wait for the results of a camera. If another
-    /// one does, this returns [`PylonError::RetrieveInProgress`].
+    /// With [`TimeoutHandling::ThrowException`], a timeout returns an error
+    /// of kind [`ErrorKind::Timeout`].
     pub fn retrieve_result(
         &self,
         timeout_ms: u32,

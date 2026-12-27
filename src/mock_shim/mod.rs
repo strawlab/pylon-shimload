@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use crate::ffi::{Camera, DeviceInfo, GrabResult};
 use crate::shim_api::{ErrorOut, ShimApi, Status};
 
+mod concurrency;
 mod memory;
 mod tests;
 
@@ -41,6 +42,7 @@ struct Object {
     kind: Kind,
     live: bool,
     image: Option<Image>,
+    camera: concurrency::Acquisition,
 }
 
 #[derive(Default)]
@@ -54,6 +56,8 @@ struct State {
     list: memory::List,
     property: memory::Property,
     next_image: Image,
+    pause_retrieval: Option<concurrency::Pause>,
+    pause_property: Option<concurrency::Pause>,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -96,6 +100,7 @@ impl State {
             kind,
             live: true,
             image: None,
+            camera: Default::default(),
         });
         Some(ptr)
     }
@@ -214,36 +219,6 @@ unsafe extern "C" fn grab_result_destroy(result: *mut GrabResult) {
     state().destroy(result, Kind::GrabResult);
 }
 
-unsafe extern "C" fn camera_start_grabbing(
-    camera: *mut Camera,
-    _: i64,
-    _: i32,
-    _: ErrorOut,
-) -> Status {
-    i32::from(state().lookup(camera, Kind::Camera).is_none())
-}
-
-unsafe extern "C" fn camera_retrieve_result(
-    camera: *mut Camera,
-    result: *mut GrabResult,
-    _: u32,
-    _: i32,
-    out: *mut i32,
-    _: ErrorOut,
-) -> Status {
-    let mut s = state();
-    if s.lookup(camera, Kind::Camera).is_none() {
-        return 1;
-    }
-    let image = std::mem::take(&mut s.next_image);
-    let Some(object) = s.lookup(result, Kind::GrabResult) else {
-        return 1;
-    };
-    object.image = Some(image);
-    unsafe { out.write(1) };
-    0
-}
-
 unsafe extern "C" fn grab_result_buffer(
     result: *const GrabResult,
     out: *mut *const u8,
@@ -287,8 +262,12 @@ fn api() -> ShimApi {
         device_info_destroy,
         grab_result_new,
         grab_result_destroy,
-        camera_start_grabbing,
-        camera_retrieve_result,
+        camera_start_grabbing: concurrency::start,
+        camera_stop_grabbing: concurrency::stop,
+        camera_is_grabbing: concurrency::is_grabbing,
+        camera_retrieve_result: concurrency::retrieve,
+        float_node_set_value: concurrency::set_exposure,
+        float_node_get_value: concurrency::exposure,
         grab_result_buffer,
         ..ShimApi::mock()
     }

@@ -192,6 +192,13 @@ pub(super) unsafe extern "C" fn device_info_get_property_value(
     if s.lookup(info, Kind::DeviceInfo).is_none() {
         return 1;
     }
+    if let Some(pause) = s.pause_property.take() {
+        drop(s);
+        if pause.wait().is_none() {
+            return 1;
+        }
+        s = state();
+    }
     let ptr = match std::mem::take(&mut s.property) {
         Property::Normal => s.string(c"Mock camera"),
         Property::Value(value) => s.string(value),

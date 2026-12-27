@@ -429,7 +429,7 @@ impl Deref for CameraHandle {
 impl CameraHandle {
     /// Returns whether there was a result.
     ///
-    /// The old content of `result` is released, so nothing may borrow from it.
+    /// The shim releases the old content of `result`, so nothing may borrow from it.
     /// This is why it is a `&mut`.
     pub(crate) fn retrieve_result(
         &self,
@@ -550,7 +550,7 @@ fn check_image_slice(data: *const u8, len: usize) -> PylonResult<()> {
 /// Names a node map in a call to the shim, see `struct pylon_node_map`.
 #[repr(C)]
 pub(crate) struct NodeMap {
-    camera: *const Camera,
+    pub(crate) camera: *const Camera,
     grab_result: *const GrabResult,
     which: i32,
 }

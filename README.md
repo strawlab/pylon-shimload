@@ -357,7 +357,9 @@ cargo run --example show-version
 `cargo test --lib mock_shim` exercises the Rust wrappers through an in-process
 shim. It checks runtime initialization, object lifetimes and destruction order.
 It also tracks allocations for strings and device lists and tests how the
-wrappers handle errors and malformed outputs. It needs no SDK,
+wrappers handle errors and malformed outputs. Concurrency tests pause shim
+calls to check which operations can proceed while another thread waits for
+an image or reads device information. The mock needs no SDK,
 shared library or camera. These tests also run with `cargo test --all-features`
 in CI and can be checked locally with `cargo +nightly miri test --lib mock_shim`.
 
