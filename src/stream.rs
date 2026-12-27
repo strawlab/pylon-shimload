@@ -8,7 +8,9 @@ use std::task::{Context, Poll, ready};
 
 use tokio_stream::Stream;
 
-use crate::{GrabResult, GrabStrategy, InstantCamera, PylonError, PylonResult, ffi};
+use crate::{
+    GrabResult, GrabStrategy, InstantCamera, PylonError, PylonResult, TimeoutHandling, ffi,
+};
 
 /// Only the active stream holds a strong reference. A successful start
 /// replaces this state, so even an unpolled old stream loses its claim.
@@ -152,11 +154,11 @@ impl Active {
                 return Poll::Ready(Ok(None));
             }
             // One signal can cover several results. Check before every wait.
-            if camera
-                .handle
-                .try_retrieval()?
-                .retrieve_result(0, &mut result.handle, false)?
-            {
+            if camera.handle.try_retrieval()?.retrieve_result(
+                0,
+                &mut result.handle,
+                TimeoutHandling::Return,
+            )? {
                 return Poll::Ready(Ok(Some(result)));
             }
             if !camera.is_grabbing() {

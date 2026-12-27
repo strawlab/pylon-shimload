@@ -90,46 +90,45 @@ pub(crate) const EXPECTED_CABI_VERSION: u32 = 2;
 // Public enums
 // =========================================================================
 
-#[repr(i32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// How timeout conditions are reported by grab operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TimeoutHandling {
     /// Return `Ok(false)` when the timeout expires.
-    Return = 0,
+    Return,
     /// Convert the timeout into an error reported by Pylon.
-    ThrowException = 1,
+    ThrowException,
 }
 
-#[repr(i32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Buffer handling strategy used while grabbing.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GrabStrategy {
     /// Deliver every image in order.
-    OneByOne = 0,
+    OneByOne,
     /// Keep only the most recent image.
-    LatestImageOnly = 1,
+    LatestImageOnly,
     /// Keep a rolling set of recent images.
-    LatestImages = 2,
+    LatestImages,
     /// Wait for the next image that arrives after the call.
     /// Use [`InstantCamera::retrieve_result`] with a nonzero timeout.
     /// This strategy does not support async streaming.
-    UpcomingImage = 3,
+    UpcomingImage,
 }
 
-#[repr(i32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Which names [`name_by_pixel_type()`] uses.
 ///
 /// The Standard Feature Naming Convention (SFNC) of GenICam says what the
 /// parameters of a camera and their values are called. Version 2.0 renamed some
 /// pixel formats.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SfncVersion {
     /// The names from before version 2.0, for example `RGB8Packed`. Older Basler
     /// GigE cameras use them.
-    Pre2_0 = 0,
+    Pre2_0,
     /// The names since version 2.0, for example `RGB8`. Newer Basler cameras use
     /// them, such as the ace 2.
-    V2_0 = 1,
+    V2_0,
 }
 
 // =========================================================================
@@ -500,7 +499,7 @@ impl InstantCamera {
         let mut grab = self.lock_grab();
         let strategy = options.strategy.unwrap_or(GrabStrategy::OneByOne);
         self.handle
-            .start_grabbing(options.count.map_or(-1, i64::from), strategy as i32)?;
+            .start_grabbing(options.count.map_or(-1, i64::from), strategy)?;
         #[cfg(feature = "stream")]
         {
             *grab = stream::GrabState::new(strategy);
@@ -542,11 +541,7 @@ impl InstantCamera {
         let retrieval = self.synchronous_retrieval()?;
         #[cfg(not(feature = "stream"))]
         let retrieval = self.handle.try_retrieval()?;
-        retrieval.retrieve_result(
-            timeout_ms,
-            &mut grab_result.handle,
-            timeout_handling == TimeoutHandling::ThrowException,
-        )
+        retrieval.retrieve_result(timeout_ms, &mut grab_result.handle, timeout_handling)
     }
 
     /// Returns whether pylon noticed that the camera was unplugged, or cannot be

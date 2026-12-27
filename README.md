@@ -36,6 +36,9 @@ be next to one for 0.1, as its default file name is another one.
 
 In the code:
 
+- Add a wildcard arm when matching on `GrabStrategy` or `SfncVersion`. Both
+  are now non-exhaustive. `TimeoutHandling` remains exhaustive. All three
+  enums have Rust layout and no guaranteed integer representation.
 - Nodes borrow from their camera or grab result. Where a type is written out,
   `IntegerNode` becomes `IntegerNode<'_>`, and the same for the other nodes. A node
   can no longer be stale, so `PylonError::StaleNode` is gone.

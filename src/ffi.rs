@@ -22,7 +22,7 @@ use std::sync::{Mutex, TryLockError};
 use crate::error::ErrorKind;
 use crate::shim_api::{ErrorOut, Status};
 use crate::shim_loader::{shim, shim_or_err};
-use crate::{PylonError, PylonResult};
+use crate::{GrabStrategy, PylonError, PylonResult, SfncVersion, TimeoutHandling};
 
 /// A function of the shim with its name, which is used in errors.
 /// Made by [`op!`].
@@ -305,15 +305,46 @@ pub(crate) fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<Handle<
     }
 }
 
+// The numeric values belong to libpylon-cabi.h, independently of the order
+// and representation of the public Rust enums.
+impl GrabStrategy {
+    fn shim_code(self) -> i32 {
+        match self {
+            Self::OneByOne => 0,
+            Self::LatestImageOnly => 1,
+            Self::LatestImages => 2,
+            Self::UpcomingImage => 3,
+        }
+    }
+}
+
+impl SfncVersion {
+    fn shim_code(self) -> i32 {
+        match self {
+            Self::Pre2_0 => 0,
+            Self::V2_0 => 1,
+        }
+    }
+}
+
+impl TimeoutHandling {
+    fn fail_on_timeout(self) -> i32 {
+        match self {
+            Self::Return => 0,
+            Self::ThrowException => 1,
+        }
+    }
+}
+
 pub(crate) fn name_by_pixel_type(
     pixel_type: u32,
-    sfnc_version: crate::SfncVersion,
+    sfnc_version: SfncVersion,
 ) -> PylonResult<String> {
     let shim = shim_or_err()?;
     // SAFETY: the function takes no other pointers.
     unsafe {
         read_string("get_name_by_pixel_type", |out, error| {
-            (shim.get_name_by_pixel_type)(pixel_type, sfnc_version as i32, out, error)
+            (shim.get_name_by_pixel_type)(pixel_type, sfnc_version.shim_code(), out, error)
         })
     }
 }
@@ -361,12 +392,16 @@ impl Camera {
     }
 
     /// Starts grabbing. There is no limit if `max_images` is negative.
-    pub(crate) fn start_grabbing(&self, max_images: i64, strategy: i32) -> PylonResult<()> {
+    pub(crate) fn start_grabbing(
+        &self,
+        max_images: i64,
+        strategy: GrabStrategy,
+    ) -> PylonResult<()> {
         let op = op!(camera_start_grabbing);
         // SAFETY: `self` is a valid object.
         unsafe {
             check(op.name, |error| {
-                (op.func)(self.as_ptr(), max_images, strategy, error)
+                (op.func)(self.as_ptr(), max_images, strategy.shim_code(), error)
             })
         }
     }
@@ -457,7 +492,7 @@ impl Retrieval<'_> {
         self,
         timeout_ms: u32,
         result: &mut Handle<GrabResult>,
-        fail_on_timeout: bool,
+        timeout_handling: TimeoutHandling,
     ) -> PylonResult<bool> {
         let op = op!(camera_retrieve_result);
         // SAFETY: the camera and `result` are valid objects. No other thread is in
@@ -468,7 +503,7 @@ impl Retrieval<'_> {
                     self.camera.as_ptr(),
                     result.as_ptr(),
                     timeout_ms,
-                    fail_on_timeout.into(),
+                    timeout_handling.fail_on_timeout(),
                     out,
                     error,
                 )
@@ -776,6 +811,39 @@ impl Node<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_enums_match_shim_constants() {
+        let header = include_str!("../libpylon-cabi/include/libpylon-cabi.h");
+        for (name, code) in [
+            ("PYLON_GRAB_ONE_BY_ONE", GrabStrategy::OneByOne.shim_code()),
+            (
+                "PYLON_GRAB_LATEST_IMAGE_ONLY",
+                GrabStrategy::LatestImageOnly.shim_code(),
+            ),
+            (
+                "PYLON_GRAB_LATEST_IMAGES",
+                GrabStrategy::LatestImages.shim_code(),
+            ),
+            (
+                "PYLON_GRAB_UPCOMING_IMAGE",
+                GrabStrategy::UpcomingImage.shim_code(),
+            ),
+            ("PYLON_SFNC_VERSION_PRE2_0", SfncVersion::Pre2_0.shim_code()),
+            ("PYLON_SFNC_VERSION_2_0", SfncVersion::V2_0.shim_code()),
+        ] {
+            let definition = format!("#define {name} {code}");
+            assert!(
+                header
+                    .lines()
+                    .any(|line| line.split_whitespace().eq(definition.split_whitespace())),
+                "missing {definition}"
+            );
+        }
+        // The shim takes a boolean flag for timeout handling.
+        assert_eq!(TimeoutHandling::Return.fail_on_timeout(), 0);
+        assert_eq!(TimeoutHandling::ThrowException.fail_on_timeout(), 1);
+    }
 
     #[test]
     fn image_slice_checks_pointer_and_length() {
