@@ -652,9 +652,9 @@ impl GrabResult {
     /// 0 means that there is none, as with cameras that do not have timestamps.
     ///
     /// Pylon 26.11.2 also gives 0 while the chunk mode of the camera is on, where
-    /// pylon 7.3 gives the right timestamp. This was seen with an a2A1920-51gcBAS
-    /// with firmware version 2.4.0 and may be different with other cameras or
-    /// firmware versions.
+    /// pylon 7.3 gives the right timestamp. This was seen with several
+    /// a2A1920-51gcBAS with the firmware versions 2.4.0 and 2.4.2, and may be
+    /// different with other cameras or firmware versions.
     pub fn time_stamp(&self) -> PylonResult<u64> {
         self.handle.get(op!(grab_result_time_stamp))
     }
