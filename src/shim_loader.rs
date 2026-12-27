@@ -15,8 +15,8 @@ pub(crate) struct Shim {
     pub(crate) path: OsString,
     /// The shim's description of its own build.
     pub(crate) build_info: String,
-    /// Kept loaded, as `api` has pointers to its functions.
-    _lib: libloading::Library,
+    /// Keep the functions in `api` loaded. Only the in-process test shim has no library.
+    _lib: Option<libloading::Library>,
 }
 
 impl std::ops::Deref for Shim {
@@ -28,6 +28,17 @@ impl std::ops::Deref for Shim {
 }
 
 static SHIM: OnceLock<Shim> = OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn install_mock(api: ShimApi) {
+    let shim = SHIM.get_or_init(|| Shim {
+        api,
+        path: "mock".into(),
+        build_info: "mock".into(),
+        _lib: None,
+    });
+    assert!(shim._lib.is_none(), "a real shim was already loaded");
+}
 
 /// The default path given by the program, if any.
 ///
@@ -168,7 +179,7 @@ fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
         api,
         path,
         build_info,
-        _lib: lib,
+        _lib: Some(lib),
     })
 }
 
@@ -253,6 +264,7 @@ mod tests {
     /// A shim that cannot be opened is reported with its path on every
     /// platform, whichever error `libloading` uses there.
     #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot load dynamic libraries")]
     fn open_failure_names_the_path() {
         let path = OsString::from("no-such-directory/no-such-pylon-cabi-shim");
         let err = unsafe { libloading::Library::new(&path) }

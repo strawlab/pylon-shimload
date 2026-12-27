@@ -50,12 +50,3 @@ the next ABI version. When an item is done, remove it from this file.
 ## Breaking changes
 
 None are waiting at the moment.
-
-## Not breaking, but related
-
-These can go into any release.
-
-- A shim for tests: an API table that is written in Rust, keeps a list of the
-  objects that exist, and fails a test when one is used after it was
-  destroyed, destroyed twice, or never destroyed. The crate can then be tested
-  in CI without pylon, including the order in which objects are destroyed.

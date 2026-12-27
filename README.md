@@ -352,6 +352,14 @@ $Env:PYLON_CABI = "$(Get-Location)\pylon-cabi-2.dll"
 cargo run --example show-version
 ```
 
+## Testing without pylon
+
+`cargo test --lib mock_shim` exercises the Rust wrappers through an in-process
+shim. It checks runtime initialization, object lifetimes and destruction order,
+including when initialization or object creation fails. It needs no SDK,
+shared library or camera. These tests also run with `cargo test --all-features`
+in CI and can be checked locally with `cargo +nightly miri test --lib mock_shim`.
+
 ## Camera emulation
 
 See [Basler's documentation](https://docs.baslerweb.com/camera-emulation). This can

@@ -65,6 +65,9 @@ use runtime_impl::RuntimeLease;
 mod error;
 #[allow(unsafe_code)]
 mod ffi;
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod mock_shim;
 mod node;
 #[allow(unsafe_code)]
 mod runtime_impl;

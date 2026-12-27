@@ -27,6 +27,23 @@ macro_rules! shim_api {
         }
 
         impl ShimApi {
+            /// Give every unused slot a stub with the exact C signature.
+            #[cfg(test)]
+            pub(crate) fn mock() -> Self {
+                Self {
+                    abi_version: crate::EXPECTED_CABI_VERSION,
+                    struct_size: size_of::<Self>() as u32,
+                    $($name: {
+                        unsafe extern "C" fn stub($(_: $arg),*) $(-> $ret)? {
+                            crate::mock_shim::unexpected(stringify!($name));
+                            shim_api!(@failure $($ret)?)
+                        }
+                        stub
+                    },)*
+                    $($opt_name: None,)*
+                }
+            }
+
             /// Returns the name of a required function that is null.
             ///
             /// # Safety
@@ -51,6 +68,8 @@ macro_rules! shim_api {
             $((stringify!($opt_name), &[$(stringify!($opt_arg)),*], stringify!($($opt_ret)?)),)*
         ];
     };
+    (@failure) => { () };
+    (@failure $ret:ty) => { 1 };
 }
 
 // The order and the types must be those of `PYLON_SHIM_FUNCTIONS` in the
