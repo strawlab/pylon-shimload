@@ -359,9 +359,11 @@ shim. It checks runtime initialization, object lifetimes and destruction order.
 It also tracks allocations for strings and device lists and tests how the
 wrappers handle errors and malformed outputs. Concurrency tests pause shim
 calls to check which operations can proceed while another thread waits for
-an image or reads device information. The mock needs no SDK,
-shared library or camera. These tests also run with `cargo test --all-features`
-in CI and can be checked locally with `cargo +nightly miri test --lib mock_shim`.
+an image or reads device information. With the `stream` feature, the mock
+signals Tokio when an image arrives or grabbing stops. The mock needs no SDK,
+shared library or camera. CI runs all these tests. To include streams locally,
+use `cargo test --all-features --lib mock_shim` or
+`cargo +nightly miri test --all-features --lib mock_shim`.
 
 ## Camera emulation
 

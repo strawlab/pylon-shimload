@@ -14,14 +14,20 @@ use crate::{GrabResult, InstantCamera, PylonResult, TimeoutHandling};
 /// [`InstantCamera::stop_grabbing`] was called. It also ends after an error. Once
 /// it has ended it gives nothing more, so make a new one for the next grab.
 ///
-/// Dropping the stream does not stop the grab.
+/// A stream never retrieves images from a later grab, even if it wasn't
+/// polled between stopping and restarting. Dropping it does not stop the grab.
 pub struct GrabStream<'camera> {
     camera: &'camera InstantCamera,
+    generation: u64,
     signal: Signal,
     ended: bool,
 }
 
 impl InstantCamera {
+    pub(super) fn lock_generation(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.generation.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Returns the grab results as a stream. Call this after
     /// [`start_grabbing`](Self::start_grabbing).
     ///
@@ -51,8 +57,10 @@ impl InstantCamera {
     /// Panics if the tokio runtime was built without
     /// [`enable_io`](tokio::runtime::Builder::enable_io), except on Windows.
     pub fn stream(&self) -> PylonResult<GrabStream<'_>> {
+        let generation = self.lock_generation();
         Ok(GrabStream {
             camera: self,
+            generation: *generation,
             signal: Signal::new(self)?,
             ended: false,
         })
@@ -64,6 +72,12 @@ impl GrabStream<'_> {
     fn poll_result(&mut self, cx: &mut Context<'_>) -> Poll<PylonResult<Option<GrabResult>>> {
         let mut result = GrabResult::new()?;
         loop {
+            // A stop and a new start can both happen between polls. Keep
+            // start_grabbing from changing the grab until retrieval finishes.
+            let generation = self.camera.lock_generation();
+            if self.generation != *generation {
+                return Poll::Ready(Ok(None));
+            }
             // Look for a result before every wait, because a signal is given only
             // once for several of them.
             if self
@@ -75,6 +89,7 @@ impl GrabStream<'_> {
             if !self.camera.is_grabbing() {
                 return Poll::Ready(Ok(None));
             }
+            drop(generation);
             ready!(self.signal.poll(cx))?;
         }
     }

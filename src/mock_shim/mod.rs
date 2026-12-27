@@ -8,6 +8,8 @@ use crate::shim_api::{ErrorOut, ShimApi, Status};
 
 mod concurrency;
 mod memory;
+#[cfg(feature = "stream")]
+mod stream;
 mod tests;
 
 #[derive(Default)]
@@ -25,6 +27,8 @@ enum Kind {
     Camera,
     DeviceInfo,
     GrabResult,
+    #[cfg(feature = "stream")]
+    WaitObject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +47,8 @@ struct Object {
     live: bool,
     image: Option<Image>,
     camera: concurrency::Acquisition,
+    #[cfg(feature = "stream")]
+    signal: Option<Arc<stream::Signal>>,
 }
 
 #[derive(Default)]
@@ -101,6 +107,8 @@ impl State {
             live: true,
             image: None,
             camera: Default::default(),
+            #[cfg(feature = "stream")]
+            signal: None,
         });
         Some(ptr)
     }
@@ -132,6 +140,11 @@ impl State {
     fn destroy<T>(&mut self, ptr: *mut T, kind: Kind) {
         if let Some(object) = self.lookup(ptr, kind) {
             object.live = false;
+            #[cfg(feature = "stream")]
+            {
+                object.signal = None;
+                object.camera.feed = None;
+            }
             self.events.push(Event::Destroy(kind));
         }
     }
@@ -269,6 +282,14 @@ fn api() -> ShimApi {
         float_node_set_value: concurrency::set_exposure,
         float_node_get_value: concurrency::exposure,
         grab_result_buffer,
+        #[cfg(feature = "stream")]
+        camera_get_wait_object: stream::get,
+        #[cfg(feature = "stream")]
+        wait_object_destroy: stream::destroy,
+        #[cfg(all(feature = "stream", unix))]
+        wait_object_dup_fd: Some(stream::dup_fd),
+        #[cfg(all(feature = "stream", windows))]
+        wait_object_wait: stream::wait,
         ..ShimApi::mock()
     }
 }

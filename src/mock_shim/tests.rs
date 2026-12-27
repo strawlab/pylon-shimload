@@ -9,6 +9,8 @@ use std::sync::Mutex;
 
 mod concurrency;
 mod memory;
+#[cfg(feature = "stream")]
+mod stream;
 
 /// The shim and runtime are process-wide. Serialize scenarios, but leave the
 /// registry unlocked between calls so a scenario can use multiple threads.

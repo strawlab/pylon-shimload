@@ -445,6 +445,10 @@ const _: () = {
 /// [Threads](crate#threads).
 pub struct InstantCamera {
     handle: CameraHandle,
+    /// Serialize starts with the stream's check and nonblocking retrieval.
+    /// Synchronous waits do not hold this lock.
+    #[cfg(feature = "stream")]
+    generation: Mutex<u64>,
     /// Kept last so that runtime lease outlives native pointer drops.
     _runtime: RuntimeLease,
 }
@@ -453,6 +457,8 @@ impl InstantCamera {
     fn new(runtime: RuntimeLease, handle: Handle<ffi::Camera>) -> Self {
         InstantCamera {
             handle: handle.into(),
+            #[cfg(feature = "stream")]
+            generation: Mutex::new(0),
             _runtime: runtime,
         }
     }
@@ -484,10 +490,17 @@ impl InstantCamera {
 
     /// Starts grabbing using the supplied options.
     pub fn start_grabbing(&self, options: &GrabOptions) -> PylonResult<()> {
+        #[cfg(feature = "stream")]
+        let mut generation = self.lock_generation();
         self.handle.start_grabbing(
             options.count.map_or(-1, i64::from),
             options.strategy.unwrap_or(GrabStrategy::OneByOne) as i32,
-        )
+        )?;
+        #[cfg(feature = "stream")]
+        {
+            *generation = generation.wrapping_add(1);
+        }
+        Ok(())
     }
 
     /// Stops any active grab operation.

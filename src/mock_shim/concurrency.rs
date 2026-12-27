@@ -54,16 +54,32 @@ impl Pause {
 #[derive(Default)]
 pub(super) struct Acquisition {
     grabbing: bool,
+    remaining: i64,
+    #[cfg(feature = "stream")]
+    pub(super) feed: Option<super::stream::Feed>,
     waiting: Option<Sender<Wake>>,
     exposure: f64,
 }
 
-pub(super) unsafe extern "C" fn start(camera: *mut Camera, _: i64, _: i32, _: ErrorOut) -> Status {
+pub(super) unsafe extern "C" fn start(
+    camera: *mut Camera,
+    count: i64,
+    _: i32,
+    _: ErrorOut,
+) -> Status {
     let mut s = state();
     let Some(object) = s.lookup(camera, Kind::Camera) else {
         return 1;
     };
+    if object.camera.grabbing || count == 0 {
+        return 3;
+    }
     object.camera.grabbing = true;
+    object.camera.remaining = count;
+    #[cfg(feature = "stream")]
+    {
+        object.camera.feed = None;
+    }
     0
 }
 
@@ -72,6 +88,13 @@ pub(super) unsafe extern "C" fn stop(camera: *mut Camera, _: ErrorOut) -> Status
     let Some(object) = s.lookup(camera, Kind::Camera) else {
         return 1;
     };
+    #[cfg(feature = "stream")]
+    if object.camera.grabbing
+        && let Some(feed) = &object.camera.feed
+        && feed.stop().is_err()
+    {
+        return 1;
+    }
     object.camera.grabbing = false;
     if let Some(waiting) = object.camera.waiting.take() {
         let _ = waiting.send(Wake::Stopped);
@@ -122,6 +145,31 @@ pub(super) unsafe extern "C" fn retrieve(
         grabbed = grabbed && matches!(reason, Wake::Resume);
     }
     if grabbed {
+        let Some(object) = s.lookup(camera, Kind::Camera) else {
+            return 1;
+        };
+        let acquisition = &mut object.camera;
+        #[cfg(feature = "stream")]
+        let image = if let Some(feed) = &mut acquisition.feed {
+            match feed.take() {
+                Ok(Some(image)) => Some(image),
+                Ok(None) => {
+                    // SAFETY: the caller provided a writable result.
+                    unsafe { out.write(0) };
+                    return 0;
+                }
+                Err(status) => return status,
+            }
+        } else {
+            None
+        };
+        if acquisition.remaining > 0 {
+            acquisition.remaining -= 1;
+            acquisition.grabbing = acquisition.remaining != 0;
+        }
+        #[cfg(feature = "stream")]
+        let image = image.unwrap_or_else(|| std::mem::take(&mut s.next_image));
+        #[cfg(not(feature = "stream"))]
         let image = std::mem::take(&mut s.next_image);
         let Some(object) = s.lookup(result, Kind::GrabResult) else {
             return 1;
