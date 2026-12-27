@@ -32,8 +32,11 @@ jobs:
       - name: Clippy without features
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Test
-        run: cargo test --all-features
+      - name: Test with the mock shim
+        run: "cargo test --all-features --lib mock_shim::"
+
+      - name: Run remaining tests
+        run: "cargo test --all-features -- --skip mock_shim::"
 
       - name: Check that the header of the shim is plain C
         if: runner.os == 'Linux'
