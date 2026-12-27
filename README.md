@@ -39,6 +39,12 @@ A program can ask for the versions of everything that is involved:
 None of them needs a camera, except the last. `cargo run --example show-version`
 prints the others.
 
+`DeviceVersion` is not the version of the camera's firmware. An a2A1920-51gcBAS, for
+example, has the `DeviceVersion` 107823-23 and the firmware version 2.4.0. The
+firmware version is in the camera parameter `DeviceFirmwareVersion`. This is a text
+parameter, which version 0.1 of this crate cannot read, but the pylon Viewer shows
+it. Include it when you report a problem that may depend on the camera.
+
 Since pylon 7.5.0, the C++ libraries have a version of their own, and this is what
 `version()` gives: 12.5.2 for the releases 26.10.1 and 26.11.2 of the pylon Software
 Suite. Pylon has no function that tells the version of the release.
