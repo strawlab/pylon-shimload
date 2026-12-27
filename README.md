@@ -23,6 +23,30 @@ which is a more direct wrapper of the C++ API. The API is mostly the same, but
 some differences exist due to the C ABI shim. Porting code from pylon-cxx should
 be straightforward.
 
+## Upgrading from 0.1
+
+Install a shim of ABI version 2, see [Downloading a shim](#downloading-a-shim). It can
+be next to one for 0.1, as its default file name is another one.
+
+In the code:
+
+- Nodes borrow from their camera or grab result. Where a type is written out,
+  `IntegerNode` becomes `IntegerNode<'_>`, and the same for the other nodes. A node
+  can no longer be stale, so `PylonError::StaleNode` is gone.
+- Delete `use pylon_shimload::HasProperties`. Its methods belong to `DeviceInfo` now.
+- `NodeMap::load_from_string()` takes a `&str`.
+- A camera is no longer a stream. Call `camera.stream()?` after `start_grabbing()`. The
+  items are results.
+- `payload_size()`, `buffer_size()` and `image_size()` return a `usize`.
+  `buffer_size()` is now the size of the whole buffer; for that of the image, use
+  `image_size()`. `stride()` returns an error instead of 0.
+- `get_grab_result_fd()` is now `grab_result_fd()` and returns an `OwnedFd`.
+- Instead of `RuntimeGuard::new()`, use `runtime::init()`. Instead of
+  `runtime::shutdown()`, drop the guard and everything else that uses pylon.
+- Patterns for errors with fields need `..`. To find out what went wrong, use
+  `PylonError::kind()` and not the message, as the messages changed.
+- `ShimInfo::build_info` is a `String` and no longer optional.
+
 ## Versions
 
 A program can ask for the versions of everything that is involved:
