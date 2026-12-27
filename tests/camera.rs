@@ -24,9 +24,9 @@ fn kind<T>(result: PylonResult<T>) -> Option<ErrorKind> {
 #[ignore = "needs a shim and a camera"]
 fn node_works_whenever_its_camera_is_open() -> PylonResult<()> {
     let camera = create_first_device()?;
-    let width = camera.node_map()?.integer_node("Width")?;
-    let max_buffers = camera.stream_grabber_node_map()?;
-    let max_buffers = max_buffers.integer_node("MaxNumBuffer")?;
+    let width = camera.node_map().integer_node("Width");
+    let max_buffers = camera.stream_grabber_node_map();
+    let max_buffers = max_buffers.integer_node("MaxNumBuffer");
     for _ in 0..2 {
         assert!(!width.is_readable()?);
         assert_eq!(kind(width.value()), Some(ErrorKind::AccessDenied));
@@ -45,36 +45,36 @@ fn node_works_whenever_its_camera_is_open() -> PylonResult<()> {
 #[ignore = "needs a shim and a camera"]
 fn every_type_of_node_works() -> PylonResult<()> {
     let camera = open_camera()?;
-    let nodes = camera.node_map()?;
+    let nodes = camera.node_map();
 
-    let width = nodes.integer_node("Width")?;
+    let width = nodes.integer_node("Width");
     let (min, max) = (width.min()?, width.max()?);
     assert!(min < max);
     width.set_value(max)?;
     assert_eq!(width.value()?, max);
     assert!(width.is_writable()?);
 
-    let exposure = nodes.float_node("ExposureTimeAbs")?;
+    let exposure = nodes.float_node("ExposureTimeAbs");
     assert!(exposure.min()? < exposure.max()?);
     exposure.set_value(exposure.min()?)?;
     assert_eq!(exposure.value()?, exposure.min()?);
     exposure.unit()?; // Empty for an emulated camera.
 
-    let format = nodes.enum_node("PixelFormat")?;
+    let format = nodes.enum_node("PixelFormat");
     assert!(format.settable_values()?.contains(&"Mono16".to_string()));
     format.set_value("Mono16")?;
     assert_eq!(format.value()?, "Mono16");
 
-    let frame_rate_enable = nodes.boolean_node("AcquisitionFrameRateEnable")?;
+    let frame_rate_enable = nodes.boolean_node("AcquisitionFrameRateEnable");
     frame_rate_enable.set_value(true)?;
     assert!(frame_rate_enable.value()?);
 
-    let image_file = nodes.string_node("ImageFilename")?;
+    let image_file = nodes.string_node("ImageFilename");
     image_file.set_value("/no-such-directory/ä.png")?;
     assert_eq!(image_file.value()?, "/no-such-directory/ä.png");
 
     // There is nothing to stop yet.
-    let stop = nodes.command_node("AcquisitionStop")?;
+    let stop = nodes.command_node("AcquisitionStop");
     assert!(!stop.is_writable()?);
     assert_eq!(kind(stop.execute(true)), Some(ErrorKind::AccessDenied));
     camera.start_grabbing(&GrabOptions::default())?;
@@ -93,16 +93,16 @@ fn every_type_of_node_works() -> PylonResult<()> {
 #[ignore = "needs a shim and a camera"]
 fn errors_say_what_kind_they_are() -> PylonResult<()> {
     let camera = open_camera()?;
-    let nodes = camera.node_map()?;
+    let nodes = camera.node_map();
 
-    let missing = nodes.integer_node("NoSuchNode")?;
+    let missing = nodes.integer_node("NoSuchNode");
     assert_eq!(kind(missing.value()), Some(ErrorKind::NotFound));
     assert!(!missing.is_readable()?);
-    let wrong_type = nodes.float_node("Width")?;
+    let wrong_type = nodes.float_node("Width");
     assert_eq!(kind(wrong_type.value()), Some(ErrorKind::NotFound));
     assert!(!wrong_type.is_readable()?);
 
-    let width = nodes.integer_node("Width")?;
+    let width = nodes.integer_node("Width");
     let too_large = width.max()? + 1;
     assert_eq!(
         kind(width.set_value(too_large)),
@@ -115,8 +115,8 @@ fn errors_say_what_kind_they_are() -> PylonResult<()> {
     );
 
     // The camera waits for a trigger that never comes.
-    nodes.enum_node("TriggerMode")?.set_value("On")?;
-    nodes.enum_node("TriggerSource")?.set_value("Software")?;
+    nodes.enum_node("TriggerMode").set_value("On")?;
+    nodes.enum_node("TriggerSource").set_value("Software")?;
     camera.start_grabbing(&GrabOptions::default())?;
     let mut result = GrabResult::new()?;
     assert_eq!(
@@ -136,8 +136,8 @@ fn grab_result_describes_its_image() -> PylonResult<()> {
 
     let camera = open_camera()?;
     camera
-        .node_map()?
-        .enum_node("PixelFormat")?
+        .node_map()
+        .enum_node("PixelFormat")
         .set_value("Mono16")?;
     camera.start_grabbing(&GrabOptions::default().count(1))?;
     assert!(camera.retrieve_result(5000, &mut result, TimeoutHandling::ThrowException)?);
@@ -146,8 +146,8 @@ fn grab_result_describes_its_image() -> PylonResult<()> {
     // The settings of the next image are not those of this one. The camera and
     // the last use of pylon elsewhere may be gone.
     camera
-        .node_map()?
-        .enum_node("PixelFormat")?
+        .node_map()
+        .enum_node("PixelFormat")
         .set_value("Mono8")?;
     drop(camera);
 
@@ -175,12 +175,12 @@ fn failed_grab_has_no_readable_image() -> PylonResult<()> {
     let camera = pylon_shimload::create_device(emulator)?;
     camera.open()?;
     camera
-        .node_map()?
-        .integer_node("ForceFailedBufferCount")?
+        .node_map()
+        .integer_node("ForceFailedBufferCount")
         .set_value(1)?;
     camera
-        .node_map()?
-        .command_node("ForceFailedBuffer")?
+        .node_map()
+        .command_node("ForceFailedBuffer")
         .execute(true)?;
     camera.start_grabbing(&GrabOptions::default().count(1))?;
     let mut result = GrabResult::new()?;
@@ -232,9 +232,9 @@ fn grab_count_must_not_be_zero() -> PylonResult<()> {
 fn camera_can_be_shared_between_threads() -> PylonResult<()> {
     const TIMEOUT_MS: u32 = 10_000;
     let camera = open_camera()?;
-    let nodes = camera.node_map()?;
-    nodes.enum_node("TriggerMode")?.set_value("On")?;
-    nodes.enum_node("TriggerSource")?.set_value("Software")?;
+    let nodes = camera.node_map();
+    nodes.enum_node("TriggerMode").set_value("On")?;
+    nodes.enum_node("TriggerSource").set_value("Software")?;
     camera.start_grabbing(&GrabOptions::default())?;
 
     let retrieve = || -> PylonResult<bool> {
@@ -263,7 +263,7 @@ fn camera_can_be_shared_between_threads() -> PylonResult<()> {
             std::thread::scope(|scope| {
                 for _ in 0..3 {
                     scope.spawn(|| -> PylonResult<()> {
-                        let exposure = camera.node_map()?.float_node("ExposureTimeAbs")?;
+                        let exposure = camera.node_map().float_node("ExposureTimeAbs");
                         for _ in 0..100 {
                             exposure.set_value(exposure.min()?)?;
                             camera.device_info()?.model_name()?;
@@ -276,7 +276,7 @@ fn camera_can_be_shared_between_threads() -> PylonResult<()> {
 
             // The first time an image ends the wait, the second time the stop.
             if i == 0 {
-                nodes.command_node("TriggerSoftware")?.execute(true)?;
+                nodes.command_node("TriggerSoftware").execute(true)?;
                 assert!(waiting.join().unwrap()?);
             } else {
                 camera.stop_grabbing()?;
@@ -296,14 +296,12 @@ fn chunk_data_node_map_is_usable() -> PylonResult<()> {
     camera.start_grabbing(&GrabOptions::default().count(1))?;
     let mut result = GrabResult::new()?;
     result
-        .chunk_data_node_map()?
-        .integer_node("ChunkTimestamp")?
+        .chunk_data_node_map()
+        .integer_node("ChunkTimestamp")
         .value()
         .unwrap_err();
     camera.retrieve_result(5000, &mut result, TimeoutHandling::ThrowException)?;
-    let node = result
-        .chunk_data_node_map()?
-        .integer_node("ChunkTimestamp")?;
+    let node = result.chunk_data_node_map().integer_node("ChunkTimestamp");
     if !node.is_readable()? {
         assert_eq!(kind(node.value()), Some(ErrorKind::NotFound));
     }
@@ -333,7 +331,7 @@ fn runtime_can_be_restarted() -> PylonResult<()> {
 #[ignore = "needs a shim and a camera"]
 fn path_must_be_utf8_and_exist() -> PylonResult<()> {
     let camera = open_camera()?;
-    let nodes = camera.node_map()?;
+    let nodes = camera.node_map();
     nodes.load("/no-such-directory/x.pfs", true).unwrap_err();
     #[cfg(unix)]
     {

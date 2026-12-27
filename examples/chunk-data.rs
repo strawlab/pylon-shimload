@@ -9,17 +9,17 @@ fn main() -> anyhow::Result<()> {
 
     camera.open()?;
 
-    let node_map = camera.node_map()?;
+    let node_map = camera.node_map();
 
     // enable chunk data
-    node_map.boolean_node("ChunkModeActive")?.set_value(true)?;
+    node_map.boolean_node("ChunkModeActive").set_value(true)?;
 
     // enable some chunk data
     let mut enabled_chunks = vec![];
     for var in ["Framecounter", "Timestamp"] {
-        match node_map.enum_node("ChunkSelector")?.set_value(var) {
+        match node_map.enum_node("ChunkSelector").set_value(var) {
             Ok(()) => {
-                node_map.boolean_node("ChunkEnable")?.set_value(true)?;
+                node_map.boolean_node("ChunkEnable").set_value(true)?;
                 enabled_chunks.push(var);
             }
             Err(e) => {
@@ -33,13 +33,10 @@ fn main() -> anyhow::Result<()> {
     // sets up free-running continuous acquisition.
     camera.start_grabbing(&pylon_shimload::GrabOptions::default().count(COUNT_IMAGES_TO_GRAB))?;
 
-    match camera.node_map()?.enum_node("PixelFormat") {
-        Ok(node) => println!(
-            "pixel format: {}",
-            node.value().unwrap_or("could not read value".to_string())
-        ),
-        Err(e) => eprintln!("Ignoring error getting PixelFormat node: {}", e),
-    };
+    match camera.node_map().enum_node("PixelFormat").value() {
+        Ok(format) => println!("pixel format: {format}"),
+        Err(e) => eprintln!("Could not read PixelFormat: {e}"),
+    }
 
     let mut grab_result = pylon_shimload::GrabResult::new()?;
 
@@ -62,13 +59,13 @@ fn main() -> anyhow::Result<()> {
             let image_buffer = grab_result.buffer()?;
             println!("Value of first pixel: {}", image_buffer[0]);
 
-            let chunk_map = grab_result.chunk_data_node_map()?;
+            let chunk_map = grab_result.chunk_data_node_map();
             let mut chunk_strs = vec![];
             for chunk in enabled_chunks.iter() {
                 let name = format!("Chunk{chunk}");
                 chunk_strs.push(format!(
                     "{chunk}: {}",
-                    chunk_map.integer_node(&name)?.value()?
+                    chunk_map.integer_node(&name).value()?
                 ));
             }
             println!("{}\n", chunk_strs.join(","));

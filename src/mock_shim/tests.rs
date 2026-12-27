@@ -42,6 +42,31 @@ fn run(test: impl FnOnce() -> PylonResult<()>) -> Vec<Event> {
 }
 
 #[test]
+fn node_handles_need_neither_an_open_camera_nor_an_image() {
+    run(|| {
+        let camera = create_first_device()?;
+        let result = GrabResult::new()?;
+        for map in [
+            camera.node_map(),
+            camera.tl_node_map(),
+            camera.stream_grabber_node_map(),
+            camera.event_grabber_node_map(),
+            camera.instant_camera_node_map(),
+            result.chunk_data_node_map(),
+        ] {
+            let name = "NoSuchNode";
+            assert_eq!(map.boolean_node(name).name(), name);
+            assert_eq!(map.integer_node(name).name(), name);
+            assert_eq!(map.float_node(name).name(), name);
+            assert_eq!(map.enum_node(name).name(), name);
+            assert_eq!(map.command_node(name).name(), name);
+            assert_eq!(map.string_node(name).name(), name);
+        }
+        Ok(())
+    });
+}
+
+#[test]
 fn cameras_share_the_runtime_until_the_last_drop() {
     let events = run(|| {
         let first = create_first_device()?;

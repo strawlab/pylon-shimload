@@ -37,7 +37,7 @@
 //!         }
 //!         Ok(())
 //!     });
-//!     camera.node_map()?.float_node("ExposureTime")?.set_value(2000.0)
+//!     camera.node_map().float_node("ExposureTime").set_value(2000.0)
 //! })
 //! # }
 //! ```

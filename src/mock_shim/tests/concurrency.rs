@@ -63,7 +63,7 @@ fn settings_and_other_cameras_remain_available_during_retrieval() {
             let worker = scope.spawn(|| retrieve(&camera, &mut GrabResult::new()?));
             entered.recv_timeout(DEADLINE).unwrap();
 
-            let exposure = camera.node_map()?.float_node("ExposureTime")?;
+            let exposure = camera.node_map().float_node("ExposureTime");
             exposure.set_value(2000.0)?;
             assert_eq!(exposure.value()?, 2000.0);
             assert_eq!(camera.device_info()?.model_name()?, "Mock camera");

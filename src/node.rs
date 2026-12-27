@@ -12,7 +12,7 @@ use crate::{GrabResult, InstantCamera, PylonError, PylonResult};
 /// # fn main() -> pylon_shimload::PylonResult<()> {
 /// let camera = pylon_shimload::create_first_device()?;
 /// camera.open()?;
-/// let width = camera.node_map()?.integer_node("Width")?;
+/// let width = camera.node_map().integer_node("Width");
 /// drop(camera);
 /// width.value()?; // error: cannot move out of `camera` because it is borrowed
 /// # Ok(())
@@ -25,69 +25,70 @@ use crate::{GrabResult, InstantCamera, PylonError, PylonResult};
 /// ```compile_fail,E0502
 /// # use pylon_shimload::{GrabResult, InstantCamera, PylonResult, TimeoutHandling};
 /// # fn f(camera: &InstantCamera, result: &mut GrabResult) -> PylonResult<()> {
-/// let time = result.chunk_data_node_map()?.integer_node("ChunkTimestamp")?;
+/// let time = result.chunk_data_node_map().integer_node("ChunkTimestamp");
 /// camera.retrieve_result(1000, result, TimeoutHandling::ThrowException)?;
 /// time.value()?; // error: cannot borrow `*result` as mutable
 /// # Ok(())
 /// # }
 /// ```
 ///
-/// A node is a name, and pylon looks it up each time a method needs it. So a
-/// node can be made and kept while the camera is closed, and a name that does
-/// not exist is an error ([`ErrorKind::NotFound`](crate::ErrorKind::NotFound))
-/// only when the node is used:
+/// Creating a map or a typed node does not call pylon. You can create a node
+/// before opening the camera. Each pylon operation looks up the node by name and
+/// type. For a missing node, access checks return `Ok(false)` and reading the
+/// value fails with [`ErrorKind::NotFound`](crate::ErrorKind::NotFound).
 ///
 /// ```no_run
 /// # fn main() -> pylon_shimload::PylonResult<()> {
 /// let camera = pylon_shimload::create_first_device()?;
-/// let width = camera.node_map()?.integer_node("Width")?;
+/// let width = camera.node_map().integer_node("Width");
 /// camera.open()?;
 /// println!("{}", width.value()?);
 /// # Ok(())
 /// # }
 /// ```
+#[must_use]
 #[derive(Clone, Copy)]
 pub struct NodeMap<'parent> {
     raw: NodeMapRef<'parent>,
 }
 
 impl InstantCamera {
-    fn camera_node_map(&self, which: CameraNodeMap) -> PylonResult<NodeMap<'_>> {
-        Ok(NodeMap {
+    fn camera_node_map(&self, which: CameraNodeMap) -> NodeMap<'_> {
+        NodeMap {
             raw: NodeMapRef::Camera(&self.handle, which),
-        })
+        }
     }
 
     /// Returns the camera node map.
-    pub fn node_map(&self) -> PylonResult<NodeMap<'_>> {
+    pub fn node_map(&self) -> NodeMap<'_> {
         self.camera_node_map(CameraNodeMap::Device)
     }
     /// Returns the transport-layer node map.
-    pub fn tl_node_map(&self) -> PylonResult<NodeMap<'_>> {
+    pub fn tl_node_map(&self) -> NodeMap<'_> {
         self.camera_node_map(CameraNodeMap::TransportLayer)
     }
     /// Returns the stream-grabber node map. Its nodes can be used only while the
     /// camera is open.
-    pub fn stream_grabber_node_map(&self) -> PylonResult<NodeMap<'_>> {
+    pub fn stream_grabber_node_map(&self) -> NodeMap<'_> {
         self.camera_node_map(CameraNodeMap::StreamGrabber)
     }
     /// Returns the event-grabber node map. Its nodes can be used only while the
     /// camera is open.
-    pub fn event_grabber_node_map(&self) -> PylonResult<NodeMap<'_>> {
+    pub fn event_grabber_node_map(&self) -> NodeMap<'_> {
         self.camera_node_map(CameraNodeMap::EventGrabber)
     }
     /// Returns the instant-camera node map.
-    pub fn instant_camera_node_map(&self) -> PylonResult<NodeMap<'_>> {
+    pub fn instant_camera_node_map(&self) -> NodeMap<'_> {
         self.camera_node_map(CameraNodeMap::InstantCamera)
     }
 }
 
 impl GrabResult {
     /// Returns the chunk-data node map for this result.
-    pub fn chunk_data_node_map(&self) -> PylonResult<NodeMap<'_>> {
-        Ok(NodeMap {
+    pub fn chunk_data_node_map(&self) -> NodeMap<'_> {
+        NodeMap {
             raw: NodeMapRef::ChunkData(&self.handle),
-        })
+        }
     }
 }
 
@@ -123,28 +124,28 @@ impl<'parent> NodeMap<'parent> {
     }
 
     /// Returns a boolean node by name.
-    pub fn boolean_node(&self, name: &str) -> PylonResult<BooleanNode<'parent>> {
-        Ok(BooleanNode(self.raw.node(name)))
+    pub fn boolean_node(&self, name: &str) -> BooleanNode<'parent> {
+        BooleanNode(self.raw.node(name))
     }
     /// Returns an integer node by name.
-    pub fn integer_node(&self, name: &str) -> PylonResult<IntegerNode<'parent>> {
-        Ok(IntegerNode(self.raw.node(name)))
+    pub fn integer_node(&self, name: &str) -> IntegerNode<'parent> {
+        IntegerNode(self.raw.node(name))
     }
     /// Returns a floating-point node by name.
-    pub fn float_node(&self, name: &str) -> PylonResult<FloatNode<'parent>> {
-        Ok(FloatNode(self.raw.node(name)))
+    pub fn float_node(&self, name: &str) -> FloatNode<'parent> {
+        FloatNode(self.raw.node(name))
     }
     /// Returns an enum node by name.
-    pub fn enum_node(&self, name: &str) -> PylonResult<EnumNode<'parent>> {
-        Ok(EnumNode(self.raw.node(name)))
+    pub fn enum_node(&self, name: &str) -> EnumNode<'parent> {
+        EnumNode(self.raw.node(name))
     }
     /// Returns a command node by name.
-    pub fn command_node(&self, name: &str) -> PylonResult<CommandNode<'parent>> {
-        Ok(CommandNode(self.raw.node(name)))
+    pub fn command_node(&self, name: &str) -> CommandNode<'parent> {
+        CommandNode(self.raw.node(name))
     }
     /// Returns a string node by name.
-    pub fn string_node(&self, name: &str) -> PylonResult<StringNode<'parent>> {
-        Ok(StringNode(self.raw.node(name)))
+    pub fn string_node(&self, name: &str) -> StringNode<'parent> {
+        StringNode(self.raw.node(name))
     }
 }
 
@@ -154,6 +155,7 @@ macro_rules! node_type {
         $(#[$doc])*
         ///
         /// It borrows the camera or grab result it comes from, see [`NodeMap`].
+        #[must_use]
         #[derive(Clone)]
         pub struct $name<'parent>(ffi::Node<'parent>);
 

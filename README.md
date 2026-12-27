@@ -39,6 +39,9 @@ In the code:
 - Add a wildcard arm when matching on `GrabStrategy` or `SfncVersion`. Both
   are now non-exhaustive. `TimeoutHandling` remains exhaustive. All three
   enums have Rust layout and no guaranteed integer representation.
+- Remove `?` from node map and node constructors. For example, use
+  `camera.node_map().integer_node("Width").value()?`. The lookup happens
+  when you use the node.
 - Nodes borrow from their camera or grab result. Where a type is written out,
   `IntegerNode` becomes `IntegerNode<'_>`, and the same for the other nodes. A node
   can no longer be stale, so `PylonError::StaleNode` is gone.
@@ -75,7 +78,7 @@ prints the others.
 `DeviceVersion` is not the version of the camera's firmware. An a2A1920-51gcBAS, for
 example, has the `DeviceVersion` 107823-23 and the firmware version 2.4.0. The
 firmware version is in the camera parameter `DeviceFirmwareVersion`. To read it,
-open the camera and use `node_map()?.string_node("DeviceFirmwareVersion")?.value()?`.
+open the camera and use `node_map().string_node("DeviceFirmwareVersion").value()?`.
 Include it when you report a problem that may depend on the camera.
 
 Since pylon 7.5.0, the C++ libraries have a version of their own, and this is what

@@ -14,9 +14,9 @@ fn open_camera() -> PylonResult<InstantCamera> {
 
 /// Makes the camera wait for a trigger that never comes.
 fn never_trigger(camera: &InstantCamera) -> PylonResult<()> {
-    let nodes = camera.node_map()?;
-    nodes.enum_node("TriggerMode")?.set_value("On")?;
-    nodes.enum_node("TriggerSource")?.set_value("Software")
+    let nodes = camera.node_map();
+    nodes.enum_node("TriggerMode").set_value("On")?;
+    nodes.enum_node("TriggerSource").set_value("Software")
 }
 
 #[tokio::test]
@@ -103,7 +103,7 @@ async fn waiting_for_the_stream_can_be_cancelled() -> PylonResult<()> {
         let item = tokio::time::timeout(Duration::from_millis(20), stream.next()).await;
         assert!(item.is_err(), "there should be no image");
     }
-    let trigger = camera.node_map()?.command_node("TriggerSoftware")?;
+    let trigger = camera.node_map().command_node("TriggerSoftware");
     trigger.execute(true)?;
     let result = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
     assert!(result.unwrap().unwrap()?.grab_succeeded()?);

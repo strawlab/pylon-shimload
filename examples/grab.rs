@@ -9,20 +9,17 @@ fn main() -> anyhow::Result<()> {
 
     camera.open()?;
 
-    // camera.enum_node("PixelFormat")?.set_value("RGB8")?;
+    // camera.node_map().enum_node("PixelFormat").set_value("RGB8")?;
 
     // Start the grabbing of COUNT_IMAGES_TO_GRAB images.
     // The camera device is parameterized with a default configuration which
     // sets up free-running continuous acquisition.
     camera.start_grabbing(&pylon_shimload::GrabOptions::default().count(COUNT_IMAGES_TO_GRAB))?;
 
-    match camera.node_map()?.enum_node("PixelFormat") {
-        Ok(node) => println!(
-            "pixel format: {}",
-            node.value().unwrap_or("could not read value".to_string())
-        ),
-        Err(e) => eprintln!("Ignoring error getting PixelFormat node: {}", e),
-    };
+    match camera.node_map().enum_node("PixelFormat").value() {
+        Ok(format) => println!("pixel format: {format}"),
+        Err(e) => eprintln!("Could not read PixelFormat: {e}"),
+    }
 
     let mut grab_result = pylon_shimload::GrabResult::new()?;
 
