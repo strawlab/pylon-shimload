@@ -6,7 +6,8 @@
 
 use pylon_shimload::{
     ErrorKind, GrabOptions, GrabResult, GrabStrategy, InstantCamera, PylonError, PylonResult,
-    TimeoutHandling, create_first_device, enumerate_devices, runtime, version,
+    SfncVersion, TimeoutHandling, create_first_device, enumerate_devices, name_by_pixel_type,
+    runtime, version,
 };
 
 fn open_camera() -> PylonResult<InstantCamera> {
@@ -141,7 +142,7 @@ fn grab_result_describes_its_image() -> PylonResult<()> {
     camera.start_grabbing(&GrabOptions::default().count(1))?;
     assert!(camera.retrieve_result(5000, &mut result, TimeoutHandling::ThrowException)?);
     assert!(!camera.is_grabbing());
-    assert!(!camera.is_device_removed()?);
+    assert!(!camera.is_camera_device_removed()?);
     // The settings of the next image are not those of this one. The camera and
     // the last use of pylon elsewhere may be gone.
     camera
@@ -151,7 +152,6 @@ fn grab_result_describes_its_image() -> PylonResult<()> {
     drop(camera);
 
     assert!(result.grab_succeeded()?);
-    assert_eq!(result.pixel_type_name()?, "Mono16");
     assert_eq!(result.pixel_type()?, 0x01100007);
     assert_eq!(result.stride()?, 2 * result.width()? as usize);
     assert_eq!(
@@ -160,7 +160,7 @@ fn grab_result_describes_its_image() -> PylonResult<()> {
     );
     assert_eq!(result.buffer()?.len(), result.image_size()?);
     assert!(result.buffer_size()? >= result.payload_size()?);
-    assert_eq!(result.skipped_images()?, 0);
+    assert_eq!(result.number_of_skipped_images()?, 0);
     Ok(())
 }
 
@@ -172,7 +172,7 @@ fn skipped_images_are_counted() -> PylonResult<()> {
     std::thread::sleep(std::time::Duration::from_millis(500));
     let mut result = GrabResult::new()?;
     camera.retrieve_result(5000, &mut result, TimeoutHandling::ThrowException)?;
-    assert!(result.skipped_images()? > 0);
+    assert!(result.number_of_skipped_images()? > 0);
     Ok(())
 }
 
@@ -301,5 +301,18 @@ fn path_must_be_utf8_and_exist() -> PylonResult<()> {
         let path = std::ffi::OsStr::from_bytes(b"\xff.pfs");
         assert!(matches!(nodes.save(path), Err(PylonError::Msg(_))));
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a shim"]
+fn pixel_type_names() -> anyhow::Result<()> {
+    // Mono8, a type that SFNC 2.0 renamed, and one that pylon does not know.
+    let names =
+        |version| [0x01080001, 0x02180014, 0x7fffffff].map(|t| name_by_pixel_type(t, version));
+    let [a, b, c] = names(SfncVersion::Pre2_0);
+    assert_eq!([a?, b?, c?], ["Mono8", "RGB8Packed", ""]);
+    let [a, b, c] = names(SfncVersion::V2_0);
+    assert_eq!([a?, b?, c?], ["Mono8", "RGB8", ""]);
     Ok(())
 }

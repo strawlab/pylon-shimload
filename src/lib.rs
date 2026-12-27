@@ -108,6 +108,22 @@ pub enum GrabStrategy {
     UpcomingImage = 3,
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which names [`name_by_pixel_type()`] uses.
+///
+/// The Standard Feature Naming Convention (SFNC) of GenICam says what the
+/// parameters of a camera and their values are called. Version 2.0 renamed some
+/// pixel formats.
+pub enum SfncVersion {
+    /// The names from before version 2.0, for example `RGB8Packed`. Older Basler
+    /// GigE cameras use them.
+    Pre2_0 = 0,
+    /// The names since version 2.0, for example `RGB8`. Newer Basler cameras use
+    /// them, such as the ace 2.
+    V2_0 = 1,
+}
+
 // =========================================================================
 // Public types
 // =========================================================================
@@ -367,6 +383,26 @@ pub fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<InstantCamera>
     Ok(InstantCamera::new(runtime, handle))
 }
 
+/// Returns pylon's name for a [pixel type](GrabResult::pixel_type), for example
+/// `Mono8`. It is empty if pylon does not know the type.
+///
+/// Do not use the name to set the node `PixelFormat` of a camera. The camera's
+/// own name can be another one.
+///
+/// # Example
+///
+/// ```no_run
+/// use pylon_shimload::{SfncVersion, name_by_pixel_type};
+/// # fn main() -> pylon_shimload::PylonResult<()> {
+/// assert_eq!(name_by_pixel_type(0x02180014, SfncVersion::V2_0)?, "RGB8");
+/// assert_eq!(name_by_pixel_type(0x02180014, SfncVersion::Pre2_0)?, "RGB8Packed");
+/// # Ok(())
+/// # }
+/// ```
+pub fn name_by_pixel_type(pixel_type: u32, sfnc_version: SfncVersion) -> PylonResult<String> {
+    ffi::name_by_pixel_type(pixel_type, sfnc_version)
+}
+
 /// The table under "Threads" in the documentation of the crate. That the other
 /// types are not `Send` or `Sync` is checked here:
 ///
@@ -487,8 +523,8 @@ impl InstantCamera {
     /// Returns whether pylon noticed that the camera was unplugged, or cannot be
     /// reached any more. It can do so only while the camera is open, and may notice it
     /// some time after the first error.
-    pub fn is_device_removed(&self) -> PylonResult<bool> {
-        Ok(self.handle.get(op!(camera_is_removed))? != 0)
+    pub fn is_camera_device_removed(&self) -> PylonResult<bool> {
+        Ok(self.handle.get(op!(camera_is_camera_device_removed))? != 0)
     }
 
     /// Returns a file descriptor that is readable while a grab result is
@@ -557,7 +593,7 @@ impl GrabResult {
 
     /// Returns whether the grab completed successfully.
     pub fn grab_succeeded(&self) -> PylonResult<bool> {
-        Ok(self.handle.get(op!(grab_result_succeeded))? != 0)
+        Ok(self.handle.get(op!(grab_result_grab_succeeded))? != 0)
     }
     /// Returns the failure message for an unsuccessful grab.
     pub fn error_description(&self) -> PylonResult<String> {
@@ -620,26 +656,19 @@ impl GrabResult {
     ///
     /// The values are those of the GenICam Pixel Format Naming Convention, for
     /// example `0x01080001` for Mono8, except for some types of pylon's own.
+    /// [`name_by_pixel_type()`] gives the name.
     ///
     /// The node `PixelFormat` of the camera has what the camera is set to now,
     /// which can differ from what this image was taken with.
     pub fn pixel_type(&self) -> PylonResult<u32> {
         self.handle.get(op!(grab_result_pixel_type))
     }
-    /// Returns pylon's name for the pixel type of this image, for example
-    /// `Mono8`. It is empty if pylon does not know the type.
-    ///
-    /// The names are those of version 2 of the GenICam SFNC. The camera's own
-    /// names, in its node `PixelFormat`, can differ.
-    pub fn pixel_type_name(&self) -> PylonResult<String> {
-        self.handle.get_string(op!(grab_result_pixel_type_name))
-    }
     /// Returns how many images were skipped before this one, because of a
     /// [`GrabStrategy`] that does not deliver all of them.
     ///
     /// Images that were lost because no buffer was free are not counted.
-    pub fn skipped_images(&self) -> PylonResult<i64> {
-        self.handle.get(op!(grab_result_skipped_images))
+    pub fn number_of_skipped_images(&self) -> PylonResult<i64> {
+        self.handle.get(op!(grab_result_number_of_skipped_images))
     }
     /// Returns the block identifier.
     ///

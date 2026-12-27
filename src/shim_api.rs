@@ -84,7 +84,7 @@ shim_api! {
         fn camera_open(*mut Camera, ErrorOut) -> Status;
         fn camera_close(*mut Camera, ErrorOut) -> Status;
         fn camera_is_open(*const Camera, *mut i32, ErrorOut) -> Status;
-        fn camera_is_removed(*const Camera, *mut i32, ErrorOut) -> Status;
+        fn camera_is_camera_device_removed(*const Camera, *mut i32, ErrorOut) -> Status;
         fn camera_start_grabbing(*mut Camera, i64, i32, ErrorOut) -> Status;
         fn camera_stop_grabbing(*mut Camera, ErrorOut) -> Status;
         fn camera_is_grabbing(*const Camera) -> i32;
@@ -98,7 +98,7 @@ shim_api! {
         // --- grab result ---
         fn grab_result_new(*mut *mut GrabResult, ErrorOut) -> Status;
         fn grab_result_destroy(*mut GrabResult);
-        fn grab_result_succeeded(*const GrabResult, *mut i32, ErrorOut) -> Status;
+        fn grab_result_grab_succeeded(*const GrabResult, *mut i32, ErrorOut) -> Status;
         fn grab_result_error_description(*const GrabResult, *mut *mut c_char, ErrorOut) -> Status;
         fn grab_result_error_code(*const GrabResult, *mut u32, ErrorOut) -> Status;
         fn grab_result_width(*const GrabResult, *mut u32, ErrorOut) -> Status;
@@ -113,10 +113,12 @@ shim_api! {
         fn grab_result_payload_size(*const GrabResult, *mut usize, ErrorOut) -> Status;
         fn grab_result_buffer_size(*const GrabResult, *mut usize, ErrorOut) -> Status;
         fn grab_result_pixel_type(*const GrabResult, *mut u32, ErrorOut) -> Status;
-        fn grab_result_pixel_type_name(*const GrabResult, *mut *mut c_char, ErrorOut) -> Status;
         fn grab_result_block_id(*const GrabResult, *mut u64, ErrorOut) -> Status;
         fn grab_result_time_stamp(*const GrabResult, *mut u64, ErrorOut) -> Status;
-        fn grab_result_skipped_images(*const GrabResult, *mut i64, ErrorOut) -> Status;
+        fn grab_result_number_of_skipped_images(*const GrabResult, *mut i64, ErrorOut) -> Status;
+
+        // --- pixel types ---
+        fn get_name_by_pixel_type(u32, i32, *mut *mut c_char, ErrorOut) -> Status;
 
         // --- node maps ---
         fn node_map_load(*const NodeMap, *const c_char, usize, i32, ErrorOut) -> Status;

@@ -21,7 +21,7 @@ use std::sync::{Mutex, TryLockError};
 
 use crate::error::ErrorKind;
 use crate::shim_api::{ErrorOut, Status};
-use crate::shim_loader::shim;
+use crate::shim_loader::{shim, shim_or_err};
 use crate::{PylonError, PylonResult};
 
 /// A function of the shim with its name, which is used in errors.
@@ -297,6 +297,19 @@ pub(crate) fn create_device_by_ip(ip: std::net::Ipv4Addr) -> PylonResult<Handle<
     unsafe {
         read_object(op.name, |out, error| {
             (op.func)(ip.as_ptr().cast(), ip.len(), out, error)
+        })
+    }
+}
+
+pub(crate) fn name_by_pixel_type(
+    pixel_type: u32,
+    sfnc_version: crate::SfncVersion,
+) -> PylonResult<String> {
+    let shim = shim_or_err()?;
+    // SAFETY: the function takes no other pointers.
+    unsafe {
+        read_string("get_name_by_pixel_type", |out, error| {
+            (shim.get_name_by_pixel_type)(pixel_type, sfnc_version as i32, out, error)
         })
     }
 }

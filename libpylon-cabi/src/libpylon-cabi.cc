@@ -399,6 +399,15 @@ Pylon::EGrabStrategy grab_strategy_of(int32_t strategy)
     }
 }
 
+Pylon::SFNCVersion sfnc_version_from(int32_t version)
+{
+    switch (version) {
+    case PYLON_SFNC_VERSION_PRE2_0: return Pylon::SFNCVersion_pre2_0;
+    case PYLON_SFNC_VERSION_2_0: return Pylon::SFNCVersion_2_0;
+    default: throw ShimError{PYLON_SHIM_INVALID_ARGUMENT, "unknown SFNC version"};
+    }
+}
+
 } // namespace
 
 /* -------------------------------------------------------------------------
@@ -570,7 +579,8 @@ static int32_t camera_is_open(const pylon_camera *camera, int32_t *out, char **e
     return with_camera(camera, error, [&](pylon_camera &c) { *out = c.IsOpen(); });
 }
 
-static int32_t camera_is_removed(const pylon_camera *camera, int32_t *out, char **error)
+static int32_t camera_is_camera_device_removed(const pylon_camera *camera, int32_t *out,
+                                               char **error)
 {
     return with_camera(camera, error,
                        [&](pylon_camera &c) { *out = c.IsCameraDeviceRemoved(); });
@@ -681,7 +691,7 @@ static void grab_result_destroy(pylon_grab_result *result)
         });                                                                                       \
     }
 
-GRAB_RESULT_GETTER(grab_result_succeeded, int32_t, data.GrabSucceeded())
+GRAB_RESULT_GETTER(grab_result_grab_succeeded, int32_t, data.GrabSucceeded())
 GRAB_RESULT_GETTER(grab_result_error_code, uint32_t, data.GetErrorCode())
 GRAB_RESULT_GETTER(grab_result_width, uint32_t, data.GetWidth())
 GRAB_RESULT_GETTER(grab_result_height, uint32_t, data.GetHeight())
@@ -695,7 +705,7 @@ GRAB_RESULT_GETTER(grab_result_buffer_size, size_t, data.GetBufferSize())
 GRAB_RESULT_GETTER(grab_result_pixel_type, uint32_t, data.GetPixelType())
 GRAB_RESULT_GETTER(grab_result_block_id, uint64_t, data.GetBlockID())
 GRAB_RESULT_GETTER(grab_result_time_stamp, uint64_t, data.GetTimeStamp())
-GRAB_RESULT_GETTER(grab_result_skipped_images, int64_t, data.GetNumberOfSkippedImages())
+GRAB_RESULT_GETTER(grab_result_number_of_skipped_images, int64_t, data.GetNumberOfSkippedImages())
 
 static int32_t grab_result_error_description(const pylon_grab_result *result, char **out,
                                              char **error)
@@ -726,13 +736,14 @@ static int32_t grab_result_buffer(const pylon_grab_result *result, const uint8_t
     });
 }
 
-static int32_t grab_result_pixel_type_name(const pylon_grab_result *result, char **out,
-                                           char **error)
+/* --- pixel types --- */
+
+static int32_t get_name_by_pixel_type(uint32_t pixel_type, int32_t sfnc_version, char **out,
+                                      char **error)
 {
-    return with_result(result, error, [&](Pylon::CGrabResultData &data) {
-        const char *name = Pylon::CPixelTypeMapper::GetNameByPixelType(data.GetPixelType(),
-                                                                       Pylon::SFNCVersion_2_0);
-        *out = copy_string(name ? name : "");
+    return guarded(error, [&] {
+        *out = copy_string(Pylon::CPixelTypeMapper::GetNameByPixelType(
+            static_cast<Pylon::EPixelType>(pixel_type), sfnc_version_from(sfnc_version)));
     });
 }
 

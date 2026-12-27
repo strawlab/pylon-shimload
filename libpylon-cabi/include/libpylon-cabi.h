@@ -127,6 +127,10 @@ typedef struct pylon_node_map {
 #define PYLON_GRAB_LATEST_IMAGES 2
 #define PYLON_GRAB_UPCOMING_IMAGE 3
 
+/* Which version of the GenICam SFNC the name of a pixel type is from. */
+#define PYLON_SFNC_VERSION_PRE2_0 0
+#define PYLON_SFNC_VERSION_2_0 1
+
 #define PYLON_WAIT_GRAB_RESULT 0 /* signaled while a grab result is available */
 #define PYLON_WAIT_GRAB_STOP 1   /* signaled while the camera is not grabbing */
 
@@ -147,7 +151,8 @@ typedef struct pylon_node_map {
     X(void, free_device_list, (pylon_device_info **list))                      \
                                                                                \
     /* --- the pylon runtime --- */                                            \
-    /* Call this before anything that follows, except get_version(). */        \
+    /* Call this before anything that follows, except get_version() and        \
+     * get_name_by_pixel_type(). */                                            \
     X(int32_t, runtime_initialize, (char **error))                             \
     /* Call this once for every successful runtime_initialize(). Cannot fail.  \
      * It is not named terminate(), as C and C++ have a function of that name  \
@@ -184,8 +189,8 @@ typedef struct pylon_node_map {
     X(int32_t, camera_close, (pylon_camera *camera, char **error))             \
     X(int32_t, camera_is_open, (const pylon_camera *camera, int32_t *out,      \
         char **error))                                                         \
-    X(int32_t, camera_is_removed, (const pylon_camera *camera, int32_t *out,   \
-        char **error))                                                         \
+    X(int32_t, camera_is_camera_device_removed, (const pylon_camera *camera,   \
+        int32_t *out, char **error))                                           \
     /* max_images: grabbing stops after this many, or never if negative.       \
      * strategy: PYLON_GRAB_*. */                                              \
     X(int32_t, camera_start_grabbing, (pylon_camera *camera,                   \
@@ -213,7 +218,7 @@ typedef struct pylon_node_map {
     /* A new grab result is empty. All others here fail for an empty one. */   \
     X(int32_t, grab_result_new, (pylon_grab_result **out, char **error))       \
     X(void, grab_result_destroy, (pylon_grab_result *result))                  \
-    X(int32_t, grab_result_succeeded, (const pylon_grab_result *result,        \
+    X(int32_t, grab_result_grab_succeeded, (const pylon_grab_result *result,   \
         int32_t *out, char **error))                                           \
     X(int32_t, grab_result_error_description,                                  \
         (const pylon_grab_result *result, char **out, char **error))           \
@@ -250,16 +255,19 @@ typedef struct pylon_node_map {
     /* A value of Pylon::EPixelType. */                                        \
     X(int32_t, grab_result_pixel_type, (const pylon_grab_result *result,       \
         uint32_t *out, char **error))                                          \
-    /* The name of the pixel type. Empty if pylon does not know it. */         \
-    X(int32_t, grab_result_pixel_type_name, (const pylon_grab_result *result,  \
-        char **out, char **error))                                             \
     X(int32_t, grab_result_block_id, (const pylon_grab_result *result,         \
         uint64_t *out, char **error))                                          \
     X(int32_t, grab_result_time_stamp, (const pylon_grab_result *result,       \
         uint64_t *out, char **error))                                          \
     /* How many images the grab strategy dropped before this one. */           \
-    X(int32_t, grab_result_skipped_images, (const pylon_grab_result *result,   \
-        int64_t *out, char **error))                                           \
+    X(int32_t, grab_result_number_of_skipped_images,                           \
+        (const pylon_grab_result *result, int64_t *out, char **error))         \
+                                                                               \
+    /* --- pixel types --- */                                                  \
+    /* The name of a value of Pylon::EPixelType. Empty if pylon does not know  \
+     * it. sfnc_version: PYLON_SFNC_VERSION_*. */                              \
+    X(int32_t, get_name_by_pixel_type, (uint32_t pixel_type,                   \
+        int32_t sfnc_version, char **out, char **error))                       \
                                                                                \
     /* --- node maps --- */                                                    \
     X(int32_t, node_map_load, (const pylon_node_map *map,                      \
