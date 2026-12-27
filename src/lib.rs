@@ -712,7 +712,8 @@ impl<'parent> NodeMap<'parent> {
         self.raw
             .load(op!(node_map_load), &path_to_string(path)?, validate)
     }
-    /// Saves feature settings to a file.
+    /// Saves feature settings to a file, in the format described at
+    /// [`save_to_string`](Self::save_to_string).
     pub fn save<P: AsRef<std::path::Path>>(&self, path: P) -> PylonResult<()> {
         self.raw.save(&path_to_string(path)?)
     }
@@ -722,6 +723,16 @@ impl<'parent> NodeMap<'parent> {
             .load(op!(node_map_load_from_string), &features, validate)
     }
     /// Serializes the node map into a string.
+    ///
+    /// The format is that of pylon's `.pfs` files and depends on the version of
+    /// pylon. Pylon 7.3 writes the name and the value of a feature, separated by a
+    /// tab. Pylon 26.11 writes the selectors that the value belongs to in between:
+    ///
+    /// ```text
+    /// TriggerMode\t{TriggerSelector=FrameBurstStart}\tOff
+    /// ```
+    ///
+    /// where `\t` is a tab.
     pub fn save_to_string(&self) -> PylonResult<String> {
         self.raw.get_string(op!(node_map_save_to_string))
     }
@@ -1051,10 +1062,19 @@ impl GrabResult {
         self.handle.get(op!(grab_result_buffer_size))
     }
     /// Returns the block identifier.
+    ///
+    /// `u64::MAX` means that there is no valid one.
     pub fn block_id(&self) -> PylonResult<u64> {
         self.handle.get(op!(grab_result_block_id))
     }
-    /// Returns the camera timestamp.
+    /// Returns the camera timestamp, in ticks of the camera.
+    ///
+    /// 0 means that there is none, as with cameras that do not have timestamps.
+    ///
+    /// Pylon 26.11.2 also gives 0 while the chunk mode of the camera is on, where
+    /// pylon 7.3 gives the right timestamp. This was seen with an a2A1920-51gcBAS
+    /// with firmware version 2.4.0 and may be different with other cameras or
+    /// firmware versions.
     pub fn time_stamp(&self) -> PylonResult<u64> {
         self.handle.get(op!(grab_result_time_stamp))
     }
