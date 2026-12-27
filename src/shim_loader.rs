@@ -148,7 +148,11 @@ fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
     let build_info = unsafe {
         lib.get::<unsafe extern "C" fn() -> *const c_char>(BUILD_INFO)
             .map(|get| {
-                std::ffi::CStr::from_ptr(get())
+                let info = get();
+                if info.is_null() {
+                    return String::new();
+                }
+                std::ffi::CStr::from_ptr(info)
                     .to_string_lossy()
                     .into_owned()
             })

@@ -511,26 +511,32 @@ impl GrabResult {
         let op = op!(grab_result_buffer);
         let mut data = null();
         let mut len = 0;
-        // SAFETY: `self` is a valid object. On success, `data` has `len` bytes and
-        // is valid until the result is destroyed or reused, both of which need it
-        // to be no longer borrowed.
+        // SAFETY: the result is valid and both output pointers are writable.
         unsafe {
             check(op.name, |error| (op.func)(self, &mut data, &mut len, error))?;
-            // pylon computes `len` from the size and format of the image.
-            if len > self.get(op!(grab_result_buffer_size))? {
-                return Err(PylonError::InvalidShimOutput {
-                    op: op.name,
-                    detail: "the image is larger than its buffer".to_string(),
-                });
-            }
-            if len == 0 {
-                // `data` may be null, which a slice must not be.
-                return Ok(&[]);
-            }
-            not_null(op.name, data.cast_mut())?;
-            Ok(std::slice::from_raw_parts(data, len))
         }
+        check_image_slice(data, len)?;
+        if len == 0 {
+            return Ok(&[]);
+        }
+        // SAFETY: grab_result_buffer guarantees a single initialized image
+        // allocation, including row padding. Destruction and reuse both need
+        // the borrow of this result to have ended.
+        Ok(unsafe { std::slice::from_raw_parts(data, len) })
     }
+}
+
+fn check_image_slice(data: *const u8, len: usize) -> PylonResult<()> {
+    if len != 0 {
+        not_null("grab_result_buffer", data.cast_mut())?;
+    }
+    if len > isize::MAX as usize {
+        return Err(PylonError::InvalidShimOutput {
+            op: "grab_result_buffer",
+            detail: "image too large for a Rust slice".into(),
+        });
+    }
+    Ok(())
 }
 
 // =========================================================================
@@ -749,6 +755,15 @@ impl Node<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_slice_checks_pointer_and_length() {
+        let bytes = [1, 2, 3];
+        check_image_slice(bytes.as_ptr(), bytes.len()).unwrap();
+        check_image_slice(null(), 0).unwrap();
+        check_image_slice(null(), 1).unwrap_err();
+        check_image_slice(bytes.as_ptr(), isize::MAX as usize + 1).unwrap_err();
+    }
 
     /// A null pointer from a shim that reports success is an error.
     #[test]

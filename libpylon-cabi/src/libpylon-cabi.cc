@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "pylon/PylonIncludes.h"
+#include "pylon/BufferFactory.h"
 #include "pylon/PylonVersionNumber.h"
 
 /* The library is built so that only what is marked with this is exported. */
@@ -188,6 +189,33 @@ constexpr BuildInfo make_build_info()
 
 constexpr BuildInfo k_pylon_cabi_build_info = make_build_info();
 
+/* Initialize every byte once, including any padding the transport leaves
+ * untouched. Buffers can be reused, so padding need not stay zero. */
+class ImageBufferFactory final : public Pylon::IBufferFactory {
+public:
+    void AllocateBuffer(size_t size, void **buffer, intptr_t &) override
+    {
+        *buffer = new uint8_t[size]();
+    }
+
+    void FreeBuffer(void *buffer, intptr_t) noexcept override
+    {
+        delete[] static_cast<uint8_t *>(buffer);
+    }
+
+    void DestroyBufferFactory() noexcept override { delete this; }
+};
+
+constexpr bool image_fits(size_t image, size_t payload, size_t capacity)
+{
+    return image <= payload && payload <= capacity;
+}
+
+static_assert(image_fits(8, 10, 12), "chunk data and spare capacity are allowed");
+static_assert(image_fits(8, 8, 8), "the image may fill the buffer");
+static_assert(!image_fits(8, 7, 8), "the payload must contain the image");
+static_assert(!image_fits(8, 10, 9), "the buffer must contain the payload");
+
 } // namespace
 
 /* -------------------------------------------------------------------------
@@ -195,7 +223,15 @@ constexpr BuildInfo k_pylon_cabi_build_info = make_build_info();
  * ---------------------------------------------------------------------- */
 
 struct pylon_camera : Pylon::CInstantCamera {
-    using Pylon::CInstantCamera::CInstantCamera;
+    explicit pylon_camera(Pylon::IPylonDevice *device) : Pylon::CInstantCamera(device)
+    {
+        /* A grab result can outlive this camera. Let pylon destroy the factory
+         * when the last buffer is freed. */
+        auto factory = std::make_unique<ImageBufferFactory>();
+        SetBufferFactory(factory.get(), Pylon::Cleanup_Delete);
+        factory.release();
+    }
+
     /* This is protected in pylon, and meant for classes that extend it. */
     using Pylon::CInstantCamera::GetLock;
 };
@@ -731,8 +767,21 @@ static int32_t grab_result_buffer(const pylon_grab_result *result, const uint8_t
                                   size_t *out_len, char **error)
 {
     return with_result(result, error, [&](Pylon::CGrabResultData &data) {
-        *out = static_cast<const uint8_t *>(data.GetBuffer());
-        *out_len = data.GetImageSize();
+        /* See EGrabStatus in pylon/Result.h. A failed grab has no valid data,
+         * even if its computed image size fits in the buffer. */
+        if (!data.GrabSucceeded()) {
+            throw ShimError{PYLON_SHIM_ERROR, "cannot read the image of a failed grab"};
+        }
+        const size_t size = data.GetImageSize();
+        if (!image_fits(size, data.GetPayloadSize(), data.GetBufferSize())) {
+            throw ShimError{PYLON_SHIM_ERROR, "inconsistent image, payload or buffer size"};
+        }
+        const auto *buffer = static_cast<const uint8_t *>(data.GetBuffer());
+        if (size && !buffer) {
+            throw ShimError{PYLON_SHIM_ERROR, "missing image buffer"};
+        }
+        *out = buffer;
+        *out_len = size;
     });
 }
 

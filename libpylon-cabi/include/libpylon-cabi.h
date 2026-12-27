@@ -240,9 +240,11 @@ typedef struct pylon_node_map {
      * is not a whole number. */                                               \
     X(int32_t, grab_result_stride, (const pylon_grab_result *result,           \
         size_t *out, char **error))                                            \
-    /* The image, without chunk data. *out_len is the image size, which pylon  \
-     * computes from the size and format of the image. Compare it with         \
-     * grab_result_buffer_size() before reading. */                            \
+    /* Fails for empty results and failed grabs. On success, *out points to    \
+     * *out_len initialized, readable bytes in one allocation, unchanged until \
+     * the result is destroyed or reused. A zero length allows a null pointer. \
+     * Includes row padding (values unspecified), but no trailing padding or   \
+     * chunk data. Image size <= payload size <= buffer size. */              \
     X(int32_t, grab_result_buffer, (const pylon_grab_result *result,           \
         const uint8_t **out, size_t *out_len, char **error))                   \
     X(int32_t, grab_result_image_size, (const pylon_grab_result *result,       \

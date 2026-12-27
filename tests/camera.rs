@@ -165,6 +165,46 @@ fn grab_result_describes_its_image() -> PylonResult<()> {
 }
 
 #[test]
+#[ignore = "needs a shim and PYLON_CAMEMU=1"]
+fn failed_grab_has_no_readable_image() -> PylonResult<()> {
+    let devices = enumerate_devices()?;
+    let emulator = devices
+        .iter()
+        .find(|info| info.model_name().is_ok_and(|name| name == "Emulation"))
+        .expect("set PYLON_CAMEMU=1 to enable an emulated camera");
+    let camera = pylon_shimload::create_device(emulator)?;
+    camera.open()?;
+    camera
+        .node_map()?
+        .integer_node("ForceFailedBufferCount")?
+        .set_value(1)?;
+    camera
+        .node_map()?
+        .command_node("ForceFailedBuffer")?
+        .execute(true)?;
+    camera.start_grabbing(&GrabOptions::default().count(1))?;
+    let mut result = GrabResult::new()?;
+    assert!(camera.retrieve_result(5000, &mut result, TimeoutHandling::ThrowException)?);
+    assert!(!result.grab_succeeded()?);
+    assert!(matches!(
+        result.buffer(),
+        Err(PylonError::ShimCallFailed {
+            op: "grab_result_buffer",
+            ..
+        })
+    ));
+
+    // Reusing the result for a successful grab makes the image readable again.
+    camera.start_grabbing(&GrabOptions::default().count(1))?;
+    assert!(camera.retrieve_result(5000, &mut result, TimeoutHandling::ThrowException)?);
+    drop(camera);
+    assert!(result.grab_succeeded()?);
+    assert_eq!(result.buffer()?.len(), result.image_size()?);
+    assert!(!result.buffer()?.is_empty());
+    Ok(())
+}
+
+#[test]
 #[ignore = "needs a shim and a camera"]
 fn skipped_images_are_counted() -> PylonResult<()> {
     let camera = open_camera()?;

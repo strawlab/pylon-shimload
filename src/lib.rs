@@ -629,7 +629,13 @@ impl GrabResult {
     pub fn padding_y(&self) -> PylonResult<u32> {
         self.handle.get(op!(grab_result_padding_y))
     }
-    /// Returns the image buffer.
+    /// Borrows the image bytes without copying, excluding trailing padding and chunk data.
+    ///
+    /// Includes [row padding](Self::padding_x). Padding bytes are initialized,
+    /// but their values are unspecified and may come from an earlier image.
+    ///
+    /// Returns an error for an empty result or a failed grab. For a failed grab,
+    /// see [`error_code`](Self::error_code) and [`error_description`](Self::error_description).
     ///
     /// The grab result cannot be used for the next image while this is borrowed:
     ///
