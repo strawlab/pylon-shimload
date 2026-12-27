@@ -427,28 +427,45 @@ impl Deref for CameraHandle {
 }
 
 impl CameraHandle {
+    /// Reserve the native call before releasing the camera's stream state lock.
+    pub(crate) fn try_retrieval(&self) -> PylonResult<Retrieval<'_>> {
+        let guard = match self.retrieving.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(PylonError::RetrieveInProgress),
+        };
+        Ok(Retrieval {
+            camera: self,
+            _guard: guard,
+        })
+    }
+}
+
+/// One caller may enter RetrieveResult. The guard stays here, even when
+/// waiting synchronously, so the stream state need not be locked while waiting.
+pub(crate) struct Retrieval<'a> {
+    camera: &'a Camera,
+    _guard: std::sync::MutexGuard<'a, ()>,
+}
+
+impl Retrieval<'_> {
     /// Returns whether there was a result.
     ///
     /// The shim releases the old content of `result`, so nothing may borrow from it.
     /// This is why it is a `&mut`.
     pub(crate) fn retrieve_result(
-        &self,
+        self,
         timeout_ms: u32,
         result: &mut Handle<GrabResult>,
         fail_on_timeout: bool,
     ) -> PylonResult<bool> {
-        let _retrieving = match self.retrieving.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(err)) => err.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err(PylonError::RetrieveInProgress),
-        };
         let op = op!(camera_retrieve_result);
         // SAFETY: the camera and `result` are valid objects. No other thread is in
         // this function for this camera, because of the lock.
         let grabbed = unsafe {
             read_number(op.name, |out, error| {
                 (op.func)(
-                    self.as_ptr(),
+                    self.camera.as_ptr(),
                     result.as_ptr(),
                     timeout_ms,
                     fail_on_timeout.into(),

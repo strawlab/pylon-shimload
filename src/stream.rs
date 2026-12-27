@@ -1,11 +1,31 @@
 //! Grab results as an async stream.
 
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::pin::Pin;
+use std::sync::{Arc, MutexGuard, Weak};
 use std::task::{Context, Poll, ready};
 
 use tokio_stream::Stream;
 
-use crate::{GrabResult, InstantCamera, PylonResult, TimeoutHandling};
+use crate::{GrabResult, GrabStrategy, InstantCamera, PylonError, PylonResult, ffi};
+
+/// Only the active stream holds a strong reference. A successful start
+/// replaces this state, so even an unpolled old stream loses its claim.
+#[derive(Default)]
+pub(super) struct GrabState {
+    strategy: Option<GrabStrategy>,
+    owner: Weak<()>,
+}
+
+impl GrabState {
+    pub(super) fn new(strategy: GrabStrategy) -> Self {
+        Self {
+            strategy: Some(strategy),
+            owner: Weak::new(),
+        }
+    }
+}
 
 /// A stream of the grab results of a camera, made by [`InstantCamera::stream`].
 ///
@@ -16,20 +36,48 @@ use crate::{GrabResult, InstantCamera, PylonResult, TimeoutHandling};
 ///
 /// A stream never retrieves images from a later grab, even if it wasn't
 /// polled between stopping and restarting. Dropping it does not stop the grab.
+///
+/// The stream can move between threads. Poll it from one task at a time.
+/// Canceling a pending `next()` leaves the stream active.
+///
+/// ```compile_fail,E0277
+/// fn is_sync<T: Sync>() {}
+/// is_sync::<pylon_shimload::GrabStream<'_>>();
+/// ```
 pub struct GrabStream<'camera> {
     camera: &'camera InstantCamera,
-    generation: u64,
+    active: Option<Active>,
+    // Keep the thread contract independent of the platform's Signal type.
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+struct Active {
+    owner: Arc<()>,
     signal: Signal,
-    ended: bool,
 }
 
 impl InstantCamera {
-    pub(super) fn lock_generation(&self) -> std::sync::MutexGuard<'_, u64> {
-        self.generation.lock().unwrap_or_else(|e| e.into_inner())
+    pub(super) fn lock_grab(&self) -> MutexGuard<'_, GrabState> {
+        self.grab.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn synchronous_retrieval(&self) -> PylonResult<ffi::Retrieval<'_>> {
+        let grab = self.lock_grab();
+        if grab.owner.upgrade().is_some() && self.is_grabbing() {
+            return Err(PylonError::RetrieveInProgress);
+        }
+        // Reserve the call before unlocking, so stream() cannot race us.
+        self.handle.try_retrieval()
     }
 
     /// Returns the grab results as a stream. Call this after
     /// [`start_grabbing`](Self::start_grabbing).
+    ///
+    /// The stream has exclusive access to this grab's results, even between
+    /// polls. Drop it to switch to [`retrieve_result`](Self::retrieve_result)
+    /// or another stream. Other threads can still change settings or stop
+    /// the grab. A failed image is an item with [`GrabResult::grab_succeeded`]
+    /// returning false. A retrieval error is returned once and ends the stream.
     ///
     /// ```no_run
     /// use pylon_shimload::{GrabOptions, PylonResult, create_first_device};
@@ -41,13 +89,21 @@ impl InstantCamera {
     /// camera.start_grabbing(&GrabOptions::default().count(10))?;
     /// let mut stream = camera.stream()?;
     /// while let Some(result) = stream.next().await {
-    ///     println!("{:?}", result?.buffer()?.first());
+    ///     let result = result?;
+    ///     if result.grab_succeeded()? {
+    ///         println!("{:?}", result.buffer()?.first());
+    ///     }
     /// }
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
+    ///
+    /// - [`PylonError::NotGrabbing`] if the camera is not grabbing.
+    /// - [`PylonError::RetrieveInProgress`] if a retrieval or stream is active.
+    /// - [`PylonError::UnsupportedStreamStrategy`] for [`GrabStrategy::UpcomingImage`].
+    ///   That strategy needs a blocking retrieval to keep a buffer queued.
     ///
     /// Except on Windows, this has to be called in a tokio runtime, and returns
     /// an error if there is none.
@@ -57,39 +113,56 @@ impl InstantCamera {
     /// Panics if the tokio runtime was built without
     /// [`enable_io`](tokio::runtime::Builder::enable_io), except on Windows.
     pub fn stream(&self) -> PylonResult<GrabStream<'_>> {
-        let generation = self.lock_generation();
+        let mut grab = self.lock_grab();
+        // A final synchronous retrieval could end the grab. Exclude it
+        // before checking the camera or acquiring the wait objects.
+        let _reservation = self.handle.try_retrieval()?;
+        if !self.is_grabbing() {
+            return Err(PylonError::NotGrabbing);
+        }
+        if grab.owner.upgrade().is_some() {
+            return Err(PylonError::RetrieveInProgress);
+        }
+        if let Some(strategy @ GrabStrategy::UpcomingImage) = grab.strategy {
+            return Err(PylonError::UnsupportedStreamStrategy { strategy });
+        }
+        let signal = Signal::new(self)?;
+        let owner = Arc::new(());
+        grab.owner = Arc::downgrade(&owner);
         Ok(GrabStream {
             camera: self,
-            generation: *generation,
-            signal: Signal::new(self)?,
-            ended: false,
+            active: Some(Active { owner, signal }),
+            _not_sync: PhantomData,
         })
     }
 }
 
-impl GrabStream<'_> {
-    /// Returns `None` if the camera is not grabbing.
-    fn poll_result(&mut self, cx: &mut Context<'_>) -> Poll<PylonResult<Option<GrabResult>>> {
+impl Active {
+    fn poll_result(
+        &mut self,
+        camera: &InstantCamera,
+        cx: &mut Context<'_>,
+    ) -> Poll<PylonResult<Option<GrabResult>>> {
         let mut result = GrabResult::new()?;
         loop {
-            // A stop and a new start can both happen between polls. Keep
-            // start_grabbing from changing the grab until retrieval finishes.
-            let generation = self.camera.lock_generation();
-            if self.generation != *generation {
+            // Check ownership and retrieve under the same lock as start_grabbing.
+            // A stop and a new start can both happen between polls.
+            let grab = camera.lock_grab();
+            if grab.owner.as_ptr() != Arc::as_ptr(&self.owner) || !camera.is_grabbing() {
                 return Poll::Ready(Ok(None));
             }
-            // Look for a result before every wait, because a signal is given only
-            // once for several of them.
-            if self
-                .camera
-                .retrieve_result(0, &mut result, TimeoutHandling::Return)?
+            // One signal can cover several results. Check before every wait.
+            if camera
+                .handle
+                .try_retrieval()?
+                .retrieve_result(0, &mut result.handle, false)?
             {
                 return Poll::Ready(Ok(Some(result)));
             }
-            if !self.camera.is_grabbing() {
+            if !camera.is_grabbing() {
                 return Poll::Ready(Ok(None));
             }
-            drop(generation);
+            drop(grab);
             ready!(self.signal.poll(cx))?;
         }
     }
@@ -98,12 +171,17 @@ impl GrabStream<'_> {
 impl Stream for GrabStream<'_> {
     type Item = PylonResult<GrabResult>;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.ended {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        let Some(active) = &mut this.active else {
             return Poll::Ready(None);
+        };
+        let item = ready!(active.poll_result(this.camera, cx)).transpose();
+        if !matches!(item, Some(Ok(_))) {
+            // Release wait objects and the reservation even if the caller
+            // keeps the finished stream around.
+            this.active = None;
         }
-        let item = ready!(self.poll_result(cx)).transpose();
-        self.ended = !matches!(item, Some(Ok(_)));
         Poll::Ready(item)
     }
 }

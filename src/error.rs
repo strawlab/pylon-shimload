@@ -47,9 +47,16 @@ pub enum PylonError {
     ShimError(ShimError),
     /// An error of the operating system.
     Io(Arc<std::io::Error>),
-    /// Another thread is in [`retrieve_result`](crate::InstantCamera::retrieve_result)
-    /// for the same camera. pylon allows only one at a time.
+    /// A synchronous retrieval or an active stream already owns this camera's results.
     RetrieveInProgress,
+    /// A stream was requested while the camera was not grabbing.
+    NotGrabbing,
+    /// The current strategy cannot deliver images through an async stream.
+    #[non_exhaustive]
+    UnsupportedStreamStrategy {
+        /// The strategy passed to [`start_grabbing`](crate::InstantCamera::start_grabbing).
+        strategy: crate::GrabStrategy,
+    },
 }
 
 impl PylonError {
@@ -126,7 +133,14 @@ impl fmt::Display for PylonError {
             PylonError::ShimError(err) => err.fmt(f),
             PylonError::Io(err) => err.fmt(f),
             PylonError::RetrieveInProgress => {
-                f.write_str("another thread is already retrieving a result from this camera")
+                f.write_str("a retrieval or stream is already active on this camera")
+            }
+            PylonError::NotGrabbing => f.write_str("start grabbing before creating a stream"),
+            PylonError::UnsupportedStreamStrategy { strategy } => {
+                write!(
+                    f,
+                    "{strategy:?} does not support streaming. Use retrieve_result() instead"
+                )
             }
         }
     }

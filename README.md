@@ -139,10 +139,28 @@ cargo run --example grab-by-ip -- 192.168.1.2 10 20
 A camera has a lowest rate; an a2A1920-51gcBAS does not go below 15 Mbit/s. If the
 network is slower than that, make the image smaller.
 
-## async stream with tokio
+## Async streaming with Tokio
 
-The cargo feature `stream` adds `InstantCamera::stream()`, which gives the grab
-results as an async stream. On Linux and macOS it needs a tokio runtime. To try it:
+With the Cargo feature `stream`, call `camera.stream()?` after
+`camera.start_grabbing(...)?`. Calling it before the grab starts or after it
+ends returns `PylonError::NotGrabbing`. On Linux and macOS, create the stream
+in a Tokio runtime with I/O enabled.
+
+One stream owns the camera's results until the stream ends or you drop it.
+During that time, a second `stream()` or a synchronous `retrieve_result()`
+returns `PylonError::RetrieveInProgress`. You can still change settings or
+stop grabbing from another thread. Canceling `next()` keeps the stream active.
+Dropping the stream lets you switch consumers without stopping the camera.
+
+Create a new stream for each grab. A retrieval error ends the stream after
+one `Err` item. A failed image arrives as `Ok(result)` and the stream continues.
+Check `result.grab_succeeded()?` before reading the image.
+
+`GrabStrategy::UpcomingImage` needs a blocking call to queue an image buffer.
+Use `retrieve_result()` with a nonzero timeout for that strategy. Calling
+`stream()` returns `PylonError::UnsupportedStreamStrategy`.
+
+To try streaming:
 
 ```bash
 cargo run --example async-grab --features stream

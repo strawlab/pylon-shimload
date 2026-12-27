@@ -5,7 +5,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use super::run;
 use crate::mock_shim::{Event, Image, Kind, concurrency::DEADLINE, state, stream::deliver};
 use crate::{
-    ErrorKind, GrabOptions, GrabResult, GrabStream, InstantCamera, PylonResult, create_first_device,
+    ErrorKind, GrabOptions, GrabResult, GrabStrategy, GrabStream, InstantCamera, PylonError,
+    PylonResult, TimeoutHandling, create_first_device,
 };
 use tokio_stream::StreamExt;
 
@@ -47,6 +48,103 @@ fn ready(stream: &mut GrabStream<'_>) -> Option<PylonResult<GrabResult>> {
         Poll::Ready(item) => item,
         Poll::Pending => panic!("expected an item or the end of the stream"),
     }
+}
+
+#[test]
+fn stream_requires_an_active_grab() {
+    scenario(|camera| {
+        let idle = create_first_device()?;
+        assert!(matches!(idle.stream(), Err(PylonError::NotGrabbing)));
+        camera.stop_grabbing()?;
+        assert!(matches!(camera.stream(), Err(PylonError::NotGrabbing)));
+        Ok(())
+    });
+}
+
+#[test]
+fn upcoming_image_stays_available_synchronously() {
+    scenario(|camera| {
+        camera.stop_grabbing()?;
+        camera.start_grabbing(&GrabOptions::default().strategy(GrabStrategy::UpcomingImage))?;
+        assert!(matches!(
+            camera.stream(),
+            Err(PylonError::UnsupportedStreamStrategy {
+                strategy: GrabStrategy::UpcomingImage,
+                ..
+            })
+        ));
+        assert!(camera.retrieve_result(100, &mut GrabResult::new()?, TimeoutHandling::Return)?);
+        camera.stop_grabbing()?;
+        camera.start_grabbing(&GrabOptions::default().strategy(GrabStrategy::LatestImages))?;
+        drop(camera.stream()?);
+        Ok(())
+    });
+}
+
+#[test]
+fn stream_reserves_results_until_drop_even_after_cancelling_next() {
+    scenario(|camera| {
+        let mut result = GrabResult::new()?;
+        assert!(camera.retrieve_result(100, &mut result, TimeoutHandling::Return)?);
+        let mut stream = camera.stream()?;
+        assert!(matches!(
+            camera.stream(),
+            Err(PylonError::RetrieveInProgress)
+        ));
+        drop(pending(&mut stream));
+        deliver(camera, Ok(Image::Empty));
+        assert!(matches!(
+            camera.retrieve_result(0, &mut result, TimeoutHandling::Return),
+            Err(PylonError::RetrieveInProgress)
+        ));
+        assert_eq!(result.buffer()?, &[1, 2, 3, 4]);
+        drop(stream);
+        assert!(camera.retrieve_result(0, &mut result, TimeoutHandling::Return)?);
+        assert!(result.buffer()?.is_empty());
+        Ok(())
+    });
+}
+
+#[test]
+fn stream_cannot_interrupt_a_synchronous_wait() {
+    use crate::mock_shim::concurrency::{Pause, Wake};
+
+    scenario(|camera| {
+        std::thread::scope(|scope| {
+            let (pause, entered, wake) = Pause::new();
+            state().pause_retrieval = Some(pause);
+            let worker = scope.spawn(|| {
+                camera.retrieve_result(1000, &mut GrabResult::new()?, TimeoutHandling::Return)
+            });
+            entered.recv_timeout(DEADLINE).unwrap();
+            assert!(matches!(
+                camera.stream(),
+                Err(PylonError::RetrieveInProgress)
+            ));
+            wake.send(Wake::Resume).unwrap();
+            assert!(worker.join().unwrap()?);
+            drop(camera.stream()?);
+            Ok(())
+        })
+    });
+}
+
+#[test]
+fn failed_image_does_not_end_the_stream() {
+    scenario(|camera| {
+        let mut stream = camera.stream()?;
+        deliver(camera, Ok(Image::Failed));
+        deliver(camera, Ok(Image::Normal));
+        let failed = ready(&mut stream).unwrap()?;
+        assert!(!failed.grab_succeeded()?);
+        assert!(failed.buffer().is_err());
+        assert!(matches!(
+            camera.stream(),
+            Err(PylonError::RetrieveInProgress)
+        ));
+        assert_eq!(ready(&mut stream).unwrap()?.buffer()?, &[1, 2, 3, 4]);
+        Ok(())
+    });
 }
 
 #[test]
@@ -93,7 +191,12 @@ fn old_stream_cannot_take_the_first_image_after_restart() {
         deliver(camera, Ok(Image::Normal));
         wake.recv_timeout(DEADLINE).unwrap();
         assert!(ready(&mut old).is_none());
+        assert!(matches!(
+            camera.stream(),
+            Err(PylonError::RetrieveInProgress)
+        ));
         assert_eq!(ready(&mut new).unwrap()?.buffer()?, &[1, 2, 3, 4]);
+        assert!(matches!(camera.stream(), Err(PylonError::NotGrabbing)));
         assert!(ready(&mut new).is_none());
         Ok(())
     });
@@ -104,7 +207,9 @@ fn rejected_start_keeps_the_current_stream_alive() {
     scenario(|camera| {
         let mut stream = camera.stream()?;
         let wake = pending(&mut stream);
-        camera.start_grabbing(&GrabOptions::default()).unwrap_err();
+        camera
+            .start_grabbing(&GrabOptions::default().strategy(GrabStrategy::UpcomingImage))
+            .unwrap_err();
         deliver(camera, Ok(Image::Normal));
         wake.recv_timeout(DEADLINE).unwrap();
         assert!(ready(&mut stream).unwrap().is_ok());

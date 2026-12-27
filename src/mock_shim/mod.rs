@@ -232,6 +232,21 @@ unsafe extern "C" fn grab_result_destroy(result: *mut GrabResult) {
     state().destroy(result, Kind::GrabResult);
 }
 
+unsafe extern "C" fn grab_result_grab_succeeded(
+    result: *const GrabResult,
+    out: *mut i32,
+    _: ErrorOut,
+) -> Status {
+    let mut s = state();
+    let Some(object) = s.lookup(result, Kind::GrabResult) else {
+        return 1;
+    };
+    let Some(image) = &object.image else { return 1 };
+    // SAFETY: the caller provided a writable result.
+    unsafe { out.write(i32::from(!matches!(image, Image::Failed))) };
+    0
+}
+
 unsafe extern "C" fn grab_result_buffer(
     result: *const GrabResult,
     out: *mut *const u8,
@@ -275,6 +290,7 @@ fn api() -> ShimApi {
         device_info_destroy,
         grab_result_new,
         grab_result_destroy,
+        grab_result_grab_succeeded,
         camera_start_grabbing: concurrency::start,
         camera_stop_grabbing: concurrency::stop,
         camera_is_grabbing: concurrency::is_grabbing,

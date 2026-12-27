@@ -42,9 +42,10 @@
 //! # }
 //! ```
 //!
-//! Only one thread at a time can wait for the images of a camera, see
-//! [`InstantCamera::retrieve_result`]. A setting that is made of several nodes,
-//! such as a selector and its value, is not protected from other threads.
+//! Each camera can have one synchronous retrieval or one active stream at
+//! a time. See [`InstantCamera::retrieve_result`]. Other threads can change
+//! settings between two node operations, such as setting a selector and
+//! then its value.
 //!
 //! To use a node in another thread, make it there: it is only a name.
 
@@ -110,6 +111,8 @@ pub enum GrabStrategy {
     /// Keep a rolling set of recent images.
     LatestImages = 2,
     /// Wait for the next image that arrives after the call.
+    /// Use [`InstantCamera::retrieve_result`] with a nonzero timeout.
+    /// This strategy does not support async streaming.
     UpcomingImage = 3,
 }
 
@@ -432,7 +435,11 @@ const _: () = {
     is_sync::<DeviceInfo>();
     is_send::<GrabResult>();
     #[cfg(feature = "stream")]
-    is_send::<GrabStream<'_>>();
+    {
+        const fn is_unpin<T: Unpin>() {}
+        is_send::<GrabStream<'_>>();
+        is_unpin::<GrabStream<'_>>();
+    }
 };
 
 // -------------------------------------------------------------------------
@@ -445,10 +452,9 @@ const _: () = {
 /// [Threads](crate#threads).
 pub struct InstantCamera {
     handle: CameraHandle,
-    /// Serialize starts with the stream's check and nonblocking retrieval.
-    /// Synchronous waits do not hold this lock.
+    /// Serialize starts and consumer selection. Never held across a blocking wait.
     #[cfg(feature = "stream")]
-    generation: Mutex<u64>,
+    grab: Mutex<stream::GrabState>,
     /// Kept last so that runtime lease outlives native pointer drops.
     _runtime: RuntimeLease,
 }
@@ -458,7 +464,7 @@ impl InstantCamera {
         InstantCamera {
             handle: handle.into(),
             #[cfg(feature = "stream")]
-            generation: Mutex::new(0),
+            grab: Mutex::default(),
             _runtime: runtime,
         }
     }
@@ -491,14 +497,13 @@ impl InstantCamera {
     /// Starts grabbing using the supplied options.
     pub fn start_grabbing(&self, options: &GrabOptions) -> PylonResult<()> {
         #[cfg(feature = "stream")]
-        let mut generation = self.lock_generation();
-        self.handle.start_grabbing(
-            options.count.map_or(-1, i64::from),
-            options.strategy.unwrap_or(GrabStrategy::OneByOne) as i32,
-        )?;
+        let mut grab = self.lock_grab();
+        let strategy = options.strategy.unwrap_or(GrabStrategy::OneByOne);
+        self.handle
+            .start_grabbing(options.count.map_or(-1, i64::from), strategy as i32)?;
         #[cfg(feature = "stream")]
         {
-            *generation = generation.wrapping_add(1);
+            *grab = stream::GrabState::new(strategy);
         }
         Ok(())
     }
@@ -520,7 +525,7 @@ impl InstantCamera {
     /// expires and `timeout_handling` is [`TimeoutHandling::Return`].
     ///
     /// The old content of `grab_result` is released when the call reaches pylon.
-    /// If another thread is already retrieving a result, the call returns
+    /// If another retrieval or a stream is active, the call returns
     /// [`PylonError::RetrieveInProgress`] and leaves `grab_result` unchanged.
     ///
     /// # Errors
@@ -533,7 +538,11 @@ impl InstantCamera {
         grab_result: &mut GrabResult,
         timeout_handling: TimeoutHandling,
     ) -> PylonResult<bool> {
-        self.handle.retrieve_result(
+        #[cfg(feature = "stream")]
+        let retrieval = self.synchronous_retrieval()?;
+        #[cfg(not(feature = "stream"))]
+        let retrieval = self.handle.try_retrieval()?;
+        retrieval.retrieve_result(
             timeout_ms,
             &mut grab_result.handle,
             timeout_handling == TimeoutHandling::ThrowException,
