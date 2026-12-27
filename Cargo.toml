@@ -28,6 +28,7 @@ all-features = true
 
 [dev-dependencies]
 anyhow = "1"
+static_assertions = "1.1"
 tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "time"] }
 
 [features]

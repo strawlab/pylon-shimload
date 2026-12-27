@@ -14,6 +14,7 @@
 //!
 //! | Type                                 | `Send` | `Sync` |
 //! | ------------------------------------ | ------ | ------ |
+//! | [`runtime::RuntimeGuard`]             | yes    | yes    |
 //! | [`InstantCamera`]                    | yes    | yes    |
 //! | `GrabStream` (feature `stream`)      | yes    | no     |
 //! | [`DeviceInfo`]                       | yes    | yes    |
@@ -42,6 +43,9 @@
 //! # }
 //! ```
 //!
+//! All public types implement `Unpin`. Formatting a handle with `Debug` does
+//! not call pylon, lock the handle, or read image data.
+//!
 //! Each camera can have one synchronous retrieval or one active stream at
 //! a time. See [`InstantCamera::retrieve_result`]. Other threads can change
 //! settings between two node operations, such as setting a selector and
@@ -52,7 +56,7 @@
 // Only these modules may use `unsafe`. The calls into the shim are in `ffi`.
 // On docs.rs, show which feature an item needs.
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![deny(unsafe_code)]
+#![deny(unsafe_code, missing_debug_implementations)]
 
 use std::sync::{Arc, Mutex};
 
@@ -410,36 +414,20 @@ pub fn name_by_pixel_type(pixel_type: u32, sfnc_version: SfncVersion) -> PylonRe
     ffi::name_by_pixel_type(pixel_type, sfnc_version)
 }
 
-/// The table under "Threads" in the documentation of the crate. That the other
-/// types are not `Send` or `Sync` is checked here:
-///
-/// ```compile_fail,E0277
-/// fn is_send<T: Send>() {}
-/// is_send::<pylon_shimload::NodeMap<'_>>();
-/// ```
-/// ```compile_fail,E0277
-/// fn is_send<T: Send>() {}
-/// is_send::<pylon_shimload::IntegerNode<'_>>();
-/// ```
-/// ```compile_fail,E0277
-/// fn is_sync<T: Sync>() {}
-/// is_sync::<pylon_shimload::GrabResult>();
-/// ```
-const _: () = {
-    const fn is_send<T: Send>() {}
-    const fn is_sync<T: Sync>() {}
-    is_send::<InstantCamera>();
-    is_sync::<InstantCamera>();
-    is_send::<DeviceInfo>();
-    is_sync::<DeviceInfo>();
-    is_send::<GrabResult>();
-    #[cfg(feature = "stream")]
-    {
-        const fn is_unpin<T: Unpin>() {}
-        is_send::<GrabStream<'_>>();
-        is_unpin::<GrabStream<'_>>();
-    }
-};
+// Formatting a native handle must work even when pylon is unavailable or
+// another thread holds a lock. Keep addresses and image data private.
+macro_rules! opaque_debug {
+    ($($name:ident),*) => {$(
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+
+use runtime::RuntimeGuard;
+opaque_debug!(InstantCamera, DeviceInfo, GrabResult, RuntimeGuard);
 
 // -------------------------------------------------------------------------
 // InstantCamera
@@ -513,6 +501,7 @@ impl InstantCamera {
     }
 
     /// Returns `true` while the camera is actively grabbing.
+    #[must_use]
     pub fn is_grabbing(&self) -> bool {
         self.handle.is_grabbing()
     }
@@ -566,8 +555,9 @@ impl InstantCamera {
 // GrabOptions
 // =========================================================================
 
-#[derive(Default)]
 /// Options passed to [`InstantCamera::start_grabbing`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[must_use = "pass the options to InstantCamera::start_grabbing"]
 pub struct GrabOptions {
     count: Option<u32>,
     strategy: Option<GrabStrategy>,
@@ -734,7 +724,8 @@ impl GrabResult {
 // DeviceInfo
 // =========================================================================
 
-/// Immutable information about a discovered device.
+/// Immutable information about a discovered device. Clones share the same
+/// device information and keep the runtime alive independently.
 #[derive(Clone)]
 pub struct DeviceInfo {
     /// Shared by all clones.

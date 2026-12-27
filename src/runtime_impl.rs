@@ -72,6 +72,7 @@ pub(crate) fn runtime_version() -> PylonResult<crate::PylonVersion> {
 ///
 /// Obtained via [`crate::runtime::init`]; see that function's documentation
 /// for when this type is needed.
+#[must_use = "keep the guard in scope to keep the runtime initialized"]
 pub struct RuntimeGuard {
     _lease: RuntimeLease,
 }

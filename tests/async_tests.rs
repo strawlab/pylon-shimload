@@ -126,7 +126,7 @@ async fn stream_can_run_in_a_task() -> PylonResult<()> {
 fn stream_needs_a_tokio_runtime() -> PylonResult<()> {
     let camera = open_camera()?;
     camera.start_grabbing(&GrabOptions::default())?;
-    let err = camera.stream().err().unwrap();
+    let err = camera.stream().unwrap_err();
     assert!(matches!(err, pylon_shimload::PylonError::NoTokioRuntime));
     Ok(())
 }

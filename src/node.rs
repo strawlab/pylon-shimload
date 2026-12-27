@@ -52,6 +52,17 @@ pub struct NodeMap<'parent> {
     raw: NodeMapRef<'parent>,
 }
 
+impl std::fmt::Debug for NodeMap<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut map = f.debug_tuple("NodeMap");
+        match self.raw {
+            NodeMapRef::Camera(_, which) => map.field(&which),
+            NodeMapRef::ChunkData(_) => map.field(&"ChunkData"),
+        }
+        .finish()
+    }
+}
+
 impl InstantCamera {
     fn camera_node_map(&self, which: CameraNodeMap) -> NodeMap<'_> {
         NodeMap {
@@ -160,6 +171,12 @@ macro_rules! node_type {
         #[must_use]
         #[derive(Clone)]
         pub struct $name<'parent>(ffi::Node<'parent>);
+
+        impl std::fmt::Debug for $name<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_tuple(stringify!($name)).field(&self.name()).finish()
+            }
+        }
 
         impl $name<'_> {
             /// Returns the node name.

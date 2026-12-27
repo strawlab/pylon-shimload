@@ -608,7 +608,7 @@ pub(crate) struct NodeMap {
 }
 
 /// The node maps of a camera, `PYLON_NODE_MAP_*`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum CameraNodeMap {
     Device = 0,
     TransportLayer = 1,

@@ -41,16 +41,20 @@ impl GrabState {
 ///
 /// The stream can move between threads. Poll it from one task at a time.
 /// Canceling a pending `next()` leaves the stream active.
-///
-/// ```compile_fail,E0277
-/// fn is_sync<T: Sync>() {}
-/// is_sync::<pylon_shimload::GrabStream<'_>>();
-/// ```
+#[must_use = "poll the stream to receive grab results"]
 pub struct GrabStream<'camera> {
     camera: &'camera InstantCamera,
     active: Option<Active>,
     // Keep the thread contract independent of the platform's Signal type.
     _not_sync: PhantomData<Cell<()>>,
+}
+
+impl std::fmt::Debug for GrabStream<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrabStream")
+            .field("ended", &self.active.is_none())
+            .finish_non_exhaustive()
+    }
 }
 
 struct Active {

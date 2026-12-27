@@ -192,7 +192,7 @@ fn image_outlives_camera() {
 fn failed_creation_releases_its_lease() {
     let events = run(|| {
         state().fail_next = Some(Create(Camera));
-        let err = create_first_device().err().unwrap();
+        let err = create_first_device().unwrap_err();
         assert_eq!(err.kind(), Some(ErrorKind::OutOfMemory));
         assert!(!state().initialized);
         Ok(())
@@ -205,7 +205,7 @@ fn failed_creation_does_not_release_another_handles_lease() {
     let events = run(|| {
         let camera = create_first_device()?;
         state().fail_next = Some(Create(ResultHandle));
-        let err = GrabResult::new().err().unwrap();
+        let err = GrabResult::new().unwrap_err();
         assert_eq!(err.kind(), Some(ErrorKind::OutOfMemory));
         assert!(state().initialized);
         drop(camera);
@@ -227,7 +227,7 @@ fn failed_creation_does_not_release_another_handles_lease() {
 fn failed_initialization_can_be_retried() {
     let events = run(|| {
         state().fail_next = Some(Initialize);
-        let err = runtime::init().err().unwrap();
+        let err = runtime::init().unwrap_err();
         assert_eq!(err.kind(), Some(ErrorKind::OutOfMemory));
         drop(runtime::init()?);
         Ok(())

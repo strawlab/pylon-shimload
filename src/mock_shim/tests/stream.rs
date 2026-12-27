@@ -221,7 +221,7 @@ fn rejected_start_keeps_the_current_stream_alive() {
 fn wait_object_creation_failure_allows_retry() {
     scenario(|camera| {
         state().fail_next = Some(Event::Create(Kind::WaitObject));
-        let error = camera.stream().err().unwrap();
+        let error = camera.stream().unwrap_err();
         assert_eq!(error.kind(), Some(ErrorKind::OutOfMemory));
         let mut stream = camera.stream()?;
         deliver(camera, Ok(Image::Normal));
@@ -237,7 +237,7 @@ fn a_retrieval_error_is_reported_once_and_ends_the_stream() {
         let wake = pending(&mut stream);
         deliver(camera, Err(5));
         wake.recv_timeout(DEADLINE).unwrap();
-        let error = ready(&mut stream).unwrap().err().unwrap();
+        let error = ready(&mut stream).unwrap().unwrap_err();
         assert_eq!(error.kind(), Some(ErrorKind::AccessDenied));
         deliver(camera, Ok(Image::Normal));
         assert!(ready(&mut stream).is_none());
