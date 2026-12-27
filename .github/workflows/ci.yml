@@ -44,3 +44,5 @@ jobs:
           echo '#include "libpylon-cabi/include/libpylon-cabi.h"' |
             cc -std=c99 -Wall -Wextra -pedantic -Werror -fsyntax-only -x c -I. -
 
+      - name: Check the frozen ABI 2 prefix
+        run: clang -std=c11 -Wall -Wextra -pedantic -Werror -fsyntax-only -Ilibpylon-cabi/include tests/abi2/check.c

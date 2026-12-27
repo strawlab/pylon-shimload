@@ -63,6 +63,15 @@ macro_rules! shim_api {
         }
 
         #[cfg(test)]
+        const REQUIRED_COUNT: usize = [$(stringify!($name)),*].len();
+
+        #[cfg(test)]
+        const OFFSETS: &[usize] = &[
+            $(std::mem::offset_of!(ShimApi, $name),)*
+            $(std::mem::offset_of!(ShimApi, $opt_name),)*
+        ];
+
+        #[cfg(test)]
         const SIGNATURES: &[(&str, &[&str], &str)] = &[
             $((stringify!($name), &[$(stringify!($arg)),*], stringify!($($ret)?)),)*
             $((stringify!($opt_name), &[$(stringify!($opt_arg)),*], stringify!($($opt_ret)?)),)*
@@ -235,8 +244,31 @@ mod tests {
             .collect();
         let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
 
+        check_signatures(&code, SIGNATURES.len());
+    }
+
+    /// The live header and Rust bindings can change together. Neither may
+    /// change the prefix used by applications and shims built for ABI 2.
+    #[test]
+    fn abi_2_prefix_is_unchanged() {
+        use std::mem::offset_of;
+
+        assert_eq!(crate::EXPECTED_CABI_VERSION, 2);
+        assert_eq!(REQUIRED_COUNT, 70);
+        assert_eq!(offset_of!(ShimApi, abi_version), 0);
+        assert_eq!(offset_of!(ShimApi, struct_size), 4);
+        let slot_size = size_of::<unsafe extern "C" fn()>();
+        assert_eq!(ShimApi::REQUIRED_SIZE, 8 + 70 * slot_size);
+        for (i, &offset) in OFFSETS.iter().enumerate() {
+            assert_eq!(offset, 8 + i * slot_size, "offset of {}", SIGNATURES[i].0);
+        }
+        check_signatures(include_str!("../tests/abi2/slots.inc"), 71);
+    }
+
+    fn check_signatures(code: &str, count: usize) {
         let functions: Vec<_> = code.split("X(").skip(1).collect();
-        assert_eq!(functions.len(), SIGNATURES.len());
+        assert_eq!(functions.len(), count);
+        assert!(SIGNATURES.len() >= count, "missing ABI functions");
         for (function, (name, args, ret)) in functions.iter().zip(SIGNATURES) {
             // For example `int32_t, camera_open, (pylon_camera *camera, char **error))`
             let [c_ret, c_name, c_params] = function

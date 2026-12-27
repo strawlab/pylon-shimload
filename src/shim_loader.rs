@@ -268,6 +268,12 @@ pub(crate) fn shim_or_err() -> Result<&'static Shim, PylonError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn abi_2_entry_points_are_unchanged() {
+        assert_eq!(GET_API, "pylon_shim_get_api");
+        assert_eq!(BUILD_INFO, "pylon_cabi_build_info");
+    }
+
     /// A shim that cannot be opened is reported with its path on every
     /// platform, whichever error `libloading` uses there.
     #[test]

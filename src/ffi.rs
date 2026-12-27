@@ -813,6 +813,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn abi_2_node_map_layout() {
+        use std::mem::offset_of;
+
+        let pointer = size_of::<*const Camera>();
+        assert_eq!(offset_of!(NodeMap, camera), 0);
+        assert_eq!(offset_of!(NodeMap, grab_result), pointer);
+        assert_eq!(offset_of!(NodeMap, which), 2 * pointer);
+        assert_eq!(align_of::<NodeMap>(), align_of::<*const Camera>());
+        assert_eq!(
+            size_of::<NodeMap>(),
+            (2 * pointer + 4).next_multiple_of(align_of::<NodeMap>())
+        );
+    }
+
+    #[test]
     fn public_enums_match_shim_constants() {
         let header = include_str!("../libpylon-cabi/include/libpylon-cabi.h");
         for (name, code) in [
