@@ -549,9 +549,7 @@ impl InstantCamera {
                     // The last grab may have ended by itself. The file descriptor is
                     // the same one and cannot be watched twice.
                     self.fd.replace(None);
-                    self.fd.replace(Some(tokio::io::unix::AsyncFd::new(
-                        self.get_grab_result_fd()?,
-                    )?));
+                    self.fd.replace(Some(self.handle.watch_grab_results()?));
                 }
             }
 

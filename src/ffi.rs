@@ -382,6 +382,21 @@ pub(crate) fn enumerate_devices() -> PylonResult<Vec<Handle<DeviceInfo>>> {
 }
 
 impl Camera {
+    /// Lets tokio watch the file descriptor that becomes readable when there is a
+    /// grab result. The caller must drop the returned value before the camera.
+    #[cfg(all(not(target_os = "windows"), feature = "stream"))]
+    pub(crate) fn watch_grab_results(
+        &self,
+    ) -> PylonResult<tokio::io::unix::AsyncFd<std::os::fd::RawFd>> {
+        let fd = self.get(op!(instant_camera_wait_object_fd))?;
+        // SAFETY: the file descriptor belongs to the wait object of the camera.
+        // Pylon keeps the same one open for as long as the camera exists, also
+        // while the camera is closed. The caller promises to drop the `AsyncFd`
+        // before the camera.
+        let watched = unsafe { tokio::io::unix::AsyncFd::register(fd) };
+        Ok(watched.map_err(std::io::Error::from)?)
+    }
+
     pub(crate) fn is_grabbing(&self) -> bool {
         // SAFETY: `self` is a valid object.
         unsafe { (shim().instant_camera_is_grabbing)(self) != 0 }

@@ -19,7 +19,7 @@ categories = [
 
 [dependencies]
 libloading = "0.9"
-tokio = { version = "1", features = ["rt", "macros", "net"], optional = true }
+tokio = { version = "1.55", features = ["rt", "macros", "net"], optional = true }
 tokio-stream = { version = "0.1.8", optional = true }
 
 [package.metadata.docs.rs]
