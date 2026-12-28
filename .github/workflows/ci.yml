@@ -11,6 +11,31 @@ env:
 # default, and run with `cargo test --all-features -- --include-ignored`.
 
 jobs:
+  msrv:
+    name: Minimum supported Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test with the rust-version declared in Cargo.toml
+        run: |
+          msrv=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[0].rust_version')
+          rustup toolchain install "$msrv" --profile minimal
+          cargo +"$msrv" test
+          cargo +"$msrv" test --all-features
+
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - name: Test the mock shim under Miri
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: "cargo miri test --all-features --lib mock_shim::"
+
   build:
     name: Build and test
     strategy:

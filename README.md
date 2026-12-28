@@ -31,35 +31,64 @@ be straightforward.
 
 ## Upgrading from 0.1
 
-Install a shim of ABI version 2, see [Downloading a shim](#downloading-a-shim). It can
-be next to one for 0.1, as its default file name is another one.
+Version 0.2 requires **Rust 1.88 or later** and an
+[ABI 2 shim](#downloading-a-shim). ABI 1 and ABI 2 use different library names and
+can coexist. If you set `PYLON_CABI`, update it to point to the ABI 2 library.
+Replace any pre-release ABI 2 shim with the release build. Early builds did
+not guarantee initialized image padding.
 
-In the code:
+New in 0.2 are string nodes, node access checks (`is_readable()` and
+`is_writable()`), pixel type queries, skipped image counts and camera
+removal detection.
 
-- Add a wildcard arm when matching on `GrabStrategy` or `SfncVersion`. Both
-  are now non-exhaustive. `TimeoutHandling` remains exhaustive. All three
-  enums have Rust layout and no guaranteed integer representation.
+### Cameras and images
+
+- You can now share an `InstantCamera` across threads. Only one retrieval or
+  stream can consume results at a time. A competing call returns
+  `PylonError::RetrieveInProgress`.
+- With the `stream` feature, create a stream with `let mut stream = camera.stream()?;`
+  after each successful `start_grabbing()`. Replace `camera.next().await` with
+  `stream.next().await`. Each item is a `PylonResult<GrabResult>`.
+  See [Async streaming with Tokio](#async-streaming-with-tokio) for error
+  handling and the restriction on `UpcomingImage`.
+- Check `result.grab_succeeded()?` before reading `result.buffer()?`. An empty
+  result or failed grab returns an error from `buffer()`. The borrowed slice
+  has `image_size()?` bytes, including initialized row padding of unspecified
+  value. It excludes trailing padding and chunk data.
+- `image_size()`, `payload_size()` and `buffer_size()` now return sizes as
+  `usize`. The payload includes chunk data. The buffer size is the whole
+  allocation. Use `image_size()` for the image. An unavailable `stride()`
+  now returns an error instead of zero.
+- On Unix, replace `get_grab_result_fd()` with `grab_result_fd()`. The returned
+  `OwnedFd` closes on drop. This method no longer requires the `stream` feature.
+  On Windows, the stream's `WaitObject` is now internal.
+
+### Nodes and device information
+
 - Remove `?` from node map and node constructors. For example, use
   `camera.node_map().integer_node("Width").value()?`. The lookup happens
-  when you use the node.
-- Nodes borrow from their camera or grab result. Where a type is written out,
-  `IntegerNode` becomes `IntegerNode<'_>`, and the same for the other nodes. A node
-  can no longer be stale, so `PylonError::StaleNode` is gone.
+  when you use the node. Setters now take `&self`.
+- Nodes borrow their camera or grab result. Write `IntegerNode<'_>` in type
+  annotations, and likewise for the other nodes. Finish using chunk nodes
+  before retrieving into the same result. `PylonError::StaleNode` is gone.
+- Pass a `&str` to `NodeMap::load_from_string()`.
 - Delete `use pylon_shimload::HasProperties`. Its methods belong to `DeviceInfo` now.
-- `NodeMap::load_from_string()` takes a `&str`.
-- A camera is no longer a stream. Call `camera.stream()?` after `start_grabbing()`. The
-  items are results.
-- `payload_size()`, `buffer_size()` and `image_size()` return a `usize`.
-  `buffer_size()` is now the size of the whole buffer; for that of the image, use
-  `image_size()`. `stride()` returns an error instead of 0.
-- `get_grab_result_fd()` is now `grab_result_fd()` and returns an `OwnedFd`.
-- Instead of `RuntimeGuard::new()`, use `runtime::init()`. Instead of
-  `runtime::shutdown()`, drop the guard and everything else that uses pylon.
-- Patterns for errors with fields need `..`. For errors reported by pylon,
-  use `PylonError::kind()`. For errors detected in Rust, match the variant.
-  `PylonError::Msg` has been replaced by `DefaultShimPathAlreadySet`,
-  `ShimAlreadyLoaded`, `NonUtf8Path`, and `NoTokioRuntime`.
-- `ShimInfo::build_info` is a `String` and no longer optional.
+
+### Runtime, enums and errors
+
+- Replace `RuntimeGuard::new()` with `runtime::init()` and keep the returned
+  guard in scope. To shut down, drop the guard and all remaining handles.
+  `runtime::shutdown()` was removed.
+- Add a wildcard arm when matching on `GrabStrategy` or the new `SfncVersion`.
+  Both are non-exhaustive. `TimeoutHandling` remains exhaustive. None of the
+  three guarantees an integer representation.
+- Use `..` in patterns for error variants with named fields.
+  `ShimCallFailed` now carries `kind` in place of `callsite`. Use
+  `PylonError::kind()` to classify shim failures. The `source` field
+  of `DlOpenFailed` now holds an error object instead of a string.
+- Replace matches on `PylonError::Msg` with `DefaultShimPathAlreadySet`,
+  `ShimAlreadyLoaded`, `NonUtf8Path`, or `NoTokioRuntime` as appropriate.
+- `ShimInfo::build_info` is now a `String` and always present.
 
 ## Versions
 
@@ -387,9 +416,17 @@ wrappers handle errors and malformed outputs. Concurrency tests pause shim
 calls to check which operations can proceed while another thread waits for
 an image or reads device information. With the `stream` feature, the mock
 signals Tokio when an image arrives or grabbing stops. The mock needs no SDK,
-shared library or camera. CI runs all these tests. To include streams locally,
-use `cargo test --all-features --lib mock_shim` or
-`cargo +nightly miri test --all-features --lib mock_shim`.
+shared library or camera.
+
+CI tests the default and all-feature builds on the minimum Rust version
+declared in `Cargo.toml`. It also runs the mock tests under Miri on Linux.
+To run the mock tests locally, including streams, use the following commands.
+
+```bash
+cargo test --all-features --lib mock_shim::
+rustup toolchain install nightly --component miri
+MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test --all-features --lib mock_shim::
+```
 
 ## Camera emulation
 
