@@ -152,7 +152,7 @@ pub enum SfncVersion {
 /// teardown. The runtime is terminated at the moment when the last handle or
 /// [`runtime::RuntimeGuard`] is dropped.
 pub mod runtime {
-    use crate::{PylonResult, PylonVersion, runtime_impl};
+    use crate::PylonResult;
 
     /// Keeps the Pylon runtime alive for explicit lifecycle management.
     ///
@@ -185,13 +185,6 @@ pub mod runtime {
     /// last holder, the runtime is terminated at that point.
     pub fn init() -> PylonResult<RuntimeGuard> {
         RuntimeGuard::new()
-    }
-
-    /// Returns the version of the loaded Pylon runtime.
-    ///
-    /// This loads the shim, but does not initialize the runtime.
-    pub fn version() -> PylonResult<PylonVersion> {
-        runtime_impl::runtime_version()
     }
 }
 
@@ -239,8 +232,10 @@ impl std::fmt::Display for PylonVersion {
 }
 
 /// Returns the version of the loaded Pylon runtime.
-pub fn version() -> Result<PylonVersion, PylonError> {
-    runtime::version()
+///
+/// This loads the shim, but does not initialize the runtime.
+pub fn version() -> PylonResult<PylonVersion> {
+    runtime_impl::runtime_version()
 }
 
 /// Information about the loaded C ABI shim library.

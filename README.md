@@ -79,6 +79,7 @@ removal detection.
 - Replace `RuntimeGuard::new()` with `runtime::init()` and keep the returned
   guard in scope. To shut down, drop the guard and all remaining handles.
   `runtime::shutdown()` was removed.
+- Replace `runtime::version()` with `version()`.
 - Add a wildcard arm when matching on `GrabStrategy` or the new `SfncVersion`.
   Both are non-exhaustive. `TimeoutHandling` remains exhaustive. None of the
   three guarantees an integer representation.
