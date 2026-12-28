@@ -71,8 +71,7 @@ compatibility or planning a new ABI.
 Review behavioral changes separately. ABI 2 also fixes the ownership,
 threading and lifetime rules in the header. In particular, every byte
 returned by `grab_result_buffer`, including row padding, must be initialized
-and remain unchanged until the result is reused or destroyed. Replace any
-pre-release ABI 2 builds that lack this guarantee before releasing 0.2.0.
+and remain unchanged until the result is reused or destroyed.
 
 The changes that wait for a breaking release are collected below, so that those
 of one kind are made together. A breaking release of the crate need not wait for

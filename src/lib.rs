@@ -515,6 +515,11 @@ impl InstantCamera {
     ///
     /// With [`TimeoutHandling::ThrowException`], a timeout returns an error
     /// of kind [`ErrorKind::Timeout`].
+    ///
+    /// A timeout only says that no result came in time. This is also what happens when
+    /// the camera was unplugged. To find out, call
+    /// [`is_camera_device_removed`](Self::is_camera_device_removed). It can take a few
+    /// seconds until pylon notices.
     pub fn retrieve_result(
         &self,
         timeout_ms: u32,

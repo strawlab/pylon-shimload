@@ -104,6 +104,32 @@ impl InstantCamera {
     /// # }
     /// ```
     ///
+    /// # Timeouts and unplugged cameras
+    ///
+    /// The stream waits for the next image without a time limit, also when the
+    /// camera was unplugged. To limit the wait, put a timeout around it. No image is
+    /// lost when a wait is canceled. Pylon can take a few seconds to notice that a
+    /// camera is gone, so check again after each timeout:
+    ///
+    /// ```no_run
+    /// use pylon_shimload::{GrabStream, InstantCamera, PylonResult};
+    /// use std::time::Duration;
+    /// use tokio::time::{error::Elapsed, timeout};
+    /// use tokio_stream::StreamExt;
+    ///
+    /// # async fn f(camera: &InstantCamera, mut stream: GrabStream<'_>) -> PylonResult<()> {
+    /// loop {
+    ///     match timeout(Duration::from_secs(1), stream.next()).await {
+    ///         Ok(Some(result)) => println!("{} pixels wide", result?.width()?),
+    ///         Ok(None) => break, // no longer grabbing
+    ///         Err(Elapsed { .. }) if camera.is_camera_device_removed()? => break,
+    ///         Err(Elapsed { .. }) => {} // no image yet
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// # Errors
     ///
     /// - [`PylonError::NotGrabbing`] if the camera is not grabbing.
