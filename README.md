@@ -34,6 +34,7 @@ be straightforward.
 Version 0.2 requires **Rust 1.88 or later** and an
 [ABI 2 shim](#downloading-a-shim). ABI 1 and ABI 2 use different library names and
 can coexist. If you set `PYLON_CABI`, update it to point to the ABI 2 library.
+On Windows, check the [new DLL search rules](#on-windows) if you relied on `PATH`.
 Replace any pre-release ABI 2 shim with the release build. Early builds did
 not guarantee initialized image padding.
 
@@ -374,7 +375,8 @@ the first available name in this order.
 2. The path supplied through `ShimConfig::path`, if given.
 3. The platform default (`libpylon-cabi.so.2` on Linux,
    `libpylon-cabi.2.dylib` on macOS, `pylon-cabi-2.dll` on Windows).
-   It is looked up in the platform loader's search path.
+   Unix uses the platform loader's search path. Windows looks beside the
+   executable.
 
 The application can install one configuration before starting camera
 threads. Installation selects the name immediately and defers loading
@@ -425,16 +427,23 @@ describes approaches that may avoid relying on `DYLD_LIBRARY_PATH`.
 
 ### On Windows
 
-The shim needs the DLLs of the Pylon runtime it was built against, so that
-version of Pylon must be installed and its runtime directory (typically
-`C:\Program Files\Basler\pylon 7\Runtime\x64`) must be on the `PATH`. If it is
-not, Windows reports that the shim itself "could not be found", even though
-the file is there.
+Give an absolute path or place the shim beside the application executable.
+A bare name always refers to that directory. Relative paths with directory
+components are rejected. For `cargo run`, use the absolute `PYLON_CABI` path
+from the [Windows download instructions](#windows-x86_64).
 
-```powershell
-$Env:PYLON_CABI = "$(Get-Location)\pylon-cabi-2.dll"
-cargo run --example show-version
-```
+Windows resolves imports using the shim directory, application directory,
+System32 and registered DLL directories. The loader temporarily registers
+these standard Basler runtime directories when present under Program Files.
+
+- `Basler\pylon\Runtime\x64`
+- `Basler\pylon 7\Runtime\x64`
+
+For a custom installation, the application can register a trusted runtime
+directory with `AddDllDirectory` before using this crate. Such registrations
+are process-wide. The loader does not search the working directory or
+`PATH` by default. Putting the runtime on `PATH` alone no longer suffices.
+If an import is missing, Windows may report that the shim cannot be found.
 
 ## Testing without pylon
 
@@ -456,6 +465,10 @@ cargo test --all-features --lib mock_shim::
 rustup toolchain install nightly --component miri
 MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test --all-features --lib mock_shim::
 ```
+
+The Windows CI job also builds two small test DLLs with Clang and LLD.
+To run that check in Git Bash on Windows, run `bash tests/windows/build.sh`
+then `cargo test --test windows_loader -- --ignored`.
 
 ## Camera emulation
 

@@ -28,6 +28,9 @@ impl std::ops::Deref for Shim {
     }
 }
 
+#[cfg(windows)]
+mod windows;
+
 static SHIM: OnceLock<Shim> = OnceLock::new();
 
 #[cfg(test)]
@@ -88,8 +91,9 @@ impl ShimConfig {
 
     /// Sets the path to use in place of the platform default.
     ///
-    /// Prefer an absolute path. A bare name is looked up in the platform
-    /// loader's search path.
+    /// Prefer an absolute path. Windows resolves bare names beside the
+    /// executable and rejects other relative paths at load time. On Unix,
+    /// bare names use the platform loader's search path.
     pub fn path(mut self, path: impl Into<PathBuf>) -> Self {
         self.path = Some(path.into());
         self
@@ -197,7 +201,7 @@ fn open_error(path: &std::ffi::OsStr, err: libloading::Error) -> PylonError {
         reason.push_str(
             "\n\nThe shim library file exists, so a library it depends on could probably not be \
              found or loaded. Check that the Pylon runtime it was built against is installed and \
-             that its DLLs are on the PATH.",
+             that its runtime DLLs are in a trusted DLL directory. PATH is not searched.",
         );
     }
     PylonError::DlOpenFailed {
@@ -215,8 +219,11 @@ const BUILD_INFO: &str = "pylon_cabi_build_info";
 
 /// Loads the shim library, and checks that this crate can use it.
 fn load_shim(path: OsString) -> Result<Shim, PylonError> {
+    #[cfg(windows)]
+    let lib = windows::open(&path)?;
     // SAFETY: the configured shim and the system loader's search locations
     // must be trusted. Library initialization precedes ABI validation.
+    #[cfg(not(windows))]
     let lib = unsafe { libloading::Library::new(&path) }.map_err(|err| open_error(&path, err))?;
     let symbol_error = |symbol: &str, err: libloading::Error| ShimError::SymbolLoadFailed {
         path: path.clone(),
