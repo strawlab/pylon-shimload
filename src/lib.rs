@@ -88,7 +88,10 @@
 //! settings between two node operations, such as setting a selector and
 //! then its value.
 //!
-//! To use a node in another thread, make it there: it is only a name.
+//! A [`NodeMap`] can borrow chunk data from a [`GrabResult`], which is not
+//! `Sync`. Because camera and chunk data maps share the same type, neither
+//! is `Send`. Share the [`InstantCamera`] and call [`InstantCamera::node_map`]
+//! in the thread that needs it. Construct the nodes there too.
 
 // Only these modules may use `unsafe`. The calls into the shim are in `ffi`.
 // On docs.rs, show which feature an item needs.
