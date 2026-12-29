@@ -237,13 +237,23 @@ pylon 7.3 does not work with pylon 26.11, nor the other way round.
 A compiled shim comes with conditions that the source code does not: see
 [Basler pylon notice](#basler-pylon-notice) below.
 
+### Verifying downloads
+
+Run the following examples from the root of a trusted checkout of this
+release in a directory you control. They check the download against
+[`libpylon-cabi/SHA256SUMS`](libpylon-cabi/SHA256SUMS) before selecting
+it. A shim is native code and can run before the crate checks its ABI.
+Only use trusted builds and protect the shim and its dependencies from
+modification.
+
 ### Linux (x86_64 and aarch64)
 
 ```bash
 SHIM_FILENAME="libpylon-cabi-v2-linux-$(uname -m)-pylon_26.11.2.so"
 SHIM_URL="https://strawlab.org/assets/libpylon-cabi/precompiled/${SHIM_FILENAME}"
-curl --fail -L -o libpylon-cabi.so.2 "${SHIM_URL}"
-export "PYLON_CABI=$(pwd)/libpylon-cabi.so.2"
+curl --fail -L -o "$SHIM_FILENAME" "$SHIM_URL" &&
+  awk -v file="$SHIM_FILENAME" '$2 == file' libpylon-cabi/SHA256SUMS | sha256sum -c - &&
+  export PYLON_CABI="$PWD/$SHIM_FILENAME"
 ```
 
 ### macOS (aarch64 and x86_64)
@@ -253,20 +263,24 @@ The macOS shim is a universal library that serves both architectures.
 ```bash
 SHIM_FILENAME="libpylon-cabi-v2-macos-universal-pylon_26.11.2.dylib"
 SHIM_URL="https://strawlab.org/assets/libpylon-cabi/precompiled/${SHIM_FILENAME}"
-curl --fail -L -o libpylon-cabi.2.dylib "${SHIM_URL}"
-export "PYLON_CABI=$(pwd)/libpylon-cabi.2.dylib"
+curl --fail -L -o "$SHIM_FILENAME" "$SHIM_URL" &&
+  awk -v file="$SHIM_FILENAME" '$2 == file' libpylon-cabi/SHA256SUMS | shasum -a 256 -c - &&
+  export PYLON_CABI="$PWD/$SHIM_FILENAME"
 ```
 
 ### Windows (x86_64)
 
-In PowerShell. Windows libraries do not carry a `lib` prefix, so the shim is
-`pylon-cabi-2.dll` here.
+Use PowerShell to verify the DLL and select it for the current session.
 
 ```powershell
 $ShimFilename = "pylon-cabi-v2-windows-x86_64-pylon_26.11.2.dll"
 $ShimUrl = "https://strawlab.org/assets/libpylon-cabi/precompiled/$ShimFilename"
-Invoke-WebRequest -Uri $ShimUrl -OutFile pylon-cabi-2.dll
-$Env:PYLON_CABI = "$(Get-Location)\pylon-cabi-2.dll"
+Invoke-WebRequest -Uri $ShimUrl -OutFile $ShimFilename -ErrorAction Stop
+$Hash = (Get-FileHash -Algorithm SHA256 $ShimFilename -ErrorAction Stop).Hash
+if ((Get-Content libpylon-cabi/SHA256SUMS -ErrorAction Stop) -notcontains "$Hash  $ShimFilename") {
+    throw "Unexpected checksum for $ShimFilename"
+}
+$Env:PYLON_CABI = (Resolve-Path $ShimFilename).Path
 ```
 
 ## Compiling a shim
@@ -342,6 +356,12 @@ for these targets:
   `libpylon-cabi/Dockerfile.macos`. This also cross-compiles on Linux with
   clang, so no Mac is needed to build it.
 
+The [published checksums](libpylon-cabi/SHA256SUMS) cover builds from
+`22f31acaacee`. Use that revision and pass `SOURCE_ID=22f31acaacee` to
+the container build. The source ID is embedded in the binary, so building
+a later commit can change the checksum even when the shim source is identical.
+Match the pylon SDK, target and compiler versions as well.
+
 The Windows build uses [cargo-xwin](https://github.com/rust-cross/cargo-xwin)
 to download Microsoft's C/C++ runtime and Windows SDK headers and libraries.
 By running that build you accept the Microsoft license at
@@ -409,7 +429,8 @@ Omit `.allow_env_override(false)` to let users choose a different shim via
 does not authenticate the file or disable OS loader settings for its
 dependencies. Keep the installation directory and dependencies protected.
 
-On macOS, plan for
+Verify the [download checksum](#verifying-downloads) before signing or
+modifying a shim. Signing changes the file's checksum. On macOS, plan for
 [Hardened Runtime library validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
 for the shim **and** the Basler libraries it loads. Signing the shim with
 your team's identity alone may leave the external framework ineligible.
