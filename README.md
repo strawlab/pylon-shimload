@@ -435,6 +435,21 @@ modifying a shim. Signing changes the file's checksum. On macOS, plan for
 for the shim **and** the Basler libraries it loads. Signing the shim with
 your team's identity alone may leave the external framework ineligible.
 
+### GenTL plugins
+
+During device discovery, pylon can run native code from
+[GenTL plugins](https://docs.baslerweb.com/frame-grabbers/using-the-gen-tl-interface)
+(`.cti` files). `ShimConfig` does not restrict these plugins. Include only
+trusted directories in `GENICAM_GENTL64_PATH`.
+
+Native Basler USB3, GigE and camera emulation work with this variable
+unset. On Linux with pylon 26.11.2, unsetting it also avoided a segfault
+on exit after using a USB3 camera.
+
+```bash
+env -u GENICAM_GENTL64_PATH cargo run --example grab
+```
+
 ### On macOS
 
 On macOS, building works, but the Pylon framework libraries must still be found

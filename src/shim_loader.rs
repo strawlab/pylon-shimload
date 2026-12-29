@@ -55,6 +55,14 @@ pub(crate) fn install_mock(api: ShimApi) {
 /// the shim's ABI is checked. Selecting an absolute path does not verify a
 /// signature or control how the OS loads every dependency.
 ///
+/// During device enumeration, pylon can also load GenTL plugins (`.cti`
+/// shared libraries) from `GENICAM_GENTL64_PATH`. This configuration does
+/// not restrict those plugins. Set the variable to trusted directories in
+/// the application launcher, or leave it unset if no plugins are needed.
+/// On Linux with pylon 26.11.2, leaving it unset also avoided a crash at
+/// process exit after opening a USB3 camera. Native Basler USB3, GigE and
+/// camera emulation worked without these plugins.
+///
 /// ```no_run
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use pylon_shimload::ShimConfig;
