@@ -42,9 +42,10 @@
 //! The shim connects the crate to the pylon C++ SDK. Switching to a shim
 //! for another pylon version requires no recompilation of your application.
 //!
-//! By default the crate loads the shim named by `PYLON_CABI`, or the platform
-//! default if unset. Applications that bundle a shim can install a [`ShimConfig`]
-//! at startup to select a trusted path and disable that override.
+//! By default, the crate loads the shim named by the `PYLON_CABI` environment
+//! variable. If it is unset, the crate uses the platform's default library name.
+//! Applications that bundle a shim can install a [`ShimConfig`] at startup to
+//! select a trusted path and disable that override.
 //!
 //! # Threads
 //!
