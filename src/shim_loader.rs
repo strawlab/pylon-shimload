@@ -4,6 +4,7 @@
 use std::error::Error as _;
 use std::ffi::{OsString, c_char};
 use std::mem::MaybeUninit;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::shim_api::ShimApi;
@@ -40,60 +41,132 @@ pub(crate) fn install_mock(api: ShimApi) {
     assert!(shim._lib.is_none(), "a real shim was already loaded");
 }
 
-/// The default path given by the program, if any.
+/// Selects the native shim for this process. Installation is optional.
 ///
-/// The lock is held while the shim is loaded, so a path is given either before
-/// the load, which then uses it, or after it, which is an error. It cannot
-/// arrive in between and be ignored.
-static DEFAULT_PATH: Mutex<Option<OsString>> = Mutex::new(None);
-
-/// Implements [`crate::set_default_shim_path`].
-pub(crate) fn set_default_path(path: OsString) -> Result<(), PylonError> {
-    let mut default_path = DEFAULT_PATH.lock().unwrap();
-    check_default_path(
-        &path,
-        default_path.as_ref(),
-        SHIM.get().map(|shim| &shim.path),
-    )?;
-    *default_path = Some(path);
-    Ok(())
+/// By default, the first load uses `PYLON_CABI` if set, then the platform's
+/// default library name. An application can provide a path or turn off
+/// `PYLON_CABI` overrides. Install the configuration at startup before any
+/// thread uses pylon. Libraries should leave this decision to the application.
+///
+/// Only use trusted libraries and directories. Native code can run before
+/// the shim's ABI is checked. Selecting an absolute path does not verify a
+/// signature or control how the OS loads every dependency.
+///
+/// ```no_run
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use pylon_shimload::ShimConfig;
+///
+/// let exe = std::env::current_exe()?;
+/// ShimConfig::new()
+///     .path(exe.with_file_name("libpylon-cabi.so.2"))
+///     .allow_env_override(false)
+///     .install()?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Debug)]
+#[must_use = "call install() to apply the shim configuration"]
+pub struct ShimConfig {
+    path: Option<PathBuf>,
+    allow_env_override: bool,
 }
 
-/// Checks whether `path` may become the default path.
-fn check_default_path(
-    path: &OsString,
-    given: Option<&OsString>,
-    loaded: Option<&OsString>,
-) -> Result<(), PylonError> {
-    match (given, loaded) {
-        (Some(existing), _) if existing == path => Ok(()),
-        (Some(existing), _) => Err(PylonError::DefaultShimPathAlreadySet {
-            path: path.clone(),
-            existing: existing.clone(),
-        }),
-        (None, Some(loaded_path)) => Err(PylonError::ShimAlreadyLoaded {
-            path: path.clone(),
-            loaded_path: loaded_path.clone(),
-        }),
-        (None, None) => Ok(()),
+impl Default for ShimConfig {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-/// Implements [`crate::shim_path`].
-pub(crate) fn shim_path() -> OsString {
-    // Take the lock first, so that a load in progress is finished.
-    let default_path = DEFAULT_PATH.lock().unwrap();
-    match SHIM.get() {
-        Some(shim) => shim.path.clone(),
-        None => choose_path(std::env::var_os("PYLON_CABI"), default_path.clone()),
+impl ShimConfig {
+    /// Uses the same selection rules as an application without a configuration.
+    pub fn new() -> Self {
+        Self {
+            path: None,
+            allow_env_override: true,
+        }
+    }
+
+    /// Sets the path to use in place of the platform default.
+    ///
+    /// Prefer an absolute path. A bare name is looked up in the platform
+    /// loader's search path.
+    pub fn path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+
+    /// Allows `PYLON_CABI` to take precedence over [`path`](Self::path) (default).
+    /// Set this to `false` to ignore that variable and require an absolute path.
+    pub fn allow_env_override(mut self, allow: bool) -> Self {
+        self.allow_env_override = allow;
+        self
+    }
+
+    /// Selects the shim once, without opening it or checking that it exists.
+    ///
+    /// The selection is fixed now, including any allowed environment override.
+    /// If loading fails, later attempts retry the same selection. There is no
+    /// fallback. Use [`crate::shim_info`] to check the load immediately.
+    ///
+    /// # Errors
+    ///
+    /// - [`PylonError::AbsoluteShimPathRequired`] if overrides are disabled
+    ///   without an absolute path.
+    /// - [`PylonError::ShimConfigAlreadyInstalled`] if already configured.
+    /// - [`PylonError::ShimLoadStarted`] after any load attempt, even a failed one.
+    ///
+    /// An error leaves the previous state unchanged. Propagate it before
+    /// calling any function that might load the shim.
+    pub fn install(self) -> crate::PylonResult<()> {
+        let path = if self.allow_env_override {
+            overridable_path(self.path)
+        } else {
+            match self.path {
+                Some(path) if path.is_absolute() => path.into_os_string(),
+                path => return Err(PylonError::AbsoluteShimPathRequired { path }),
+            }
+        };
+        let mut selection = SELECTION.lock().unwrap();
+        match &*selection {
+            Selection::Unset => {
+                *selection = Selection::Installed(path);
+                Ok(())
+            }
+            Selection::Installed(path) => {
+                Err(PylonError::ShimConfigAlreadyInstalled { path: path.clone() })
+            }
+            Selection::Started(path) => Err(PylonError::ShimLoadStarted { path: path.clone() }),
+        }
     }
 }
 
-/// The rule for which shim library is loaded.
-fn choose_path(env_path: Option<OsString>, default_path: Option<OsString>) -> OsString {
-    env_path
-        .or(default_path)
+// Serialize installation and initial loading. A failed native load may
+// already have executed code, so it also closes the configuration window.
+enum Selection {
+    Unset,
+    Installed(OsString),
+    Started(OsString),
+}
+
+impl Selection {
+    fn path(&self) -> OsString {
+        match self {
+            Self::Unset => overridable_path(None),
+            Self::Installed(path) | Self::Started(path) => path.clone(),
+        }
+    }
+}
+
+fn overridable_path(configured: Option<PathBuf>) -> OsString {
+    std::env::var_os("PYLON_CABI")
+        .or_else(|| configured.map(PathBuf::into_os_string))
         .unwrap_or_else(|| default_library_name().into())
+}
+
+static SELECTION: Mutex<Selection> = Mutex::new(Selection::Unset);
+
+pub(crate) fn shim_path() -> OsString {
+    SELECTION.lock().unwrap().path()
 }
 
 /// The name under which the shim is installed, which has the ABI version in it.
@@ -141,11 +214,9 @@ const GET_API: &str = "pylon_shim_get_api";
 const BUILD_INFO: &str = "pylon_cabi_build_info";
 
 /// Loads the shim library, and checks that this crate can use it.
-fn load_shim(default_path: Option<OsString>) -> Result<Shim, PylonError> {
-    let path = choose_path(std::env::var_os("PYLON_CABI"), default_path);
-
-    // SAFETY: we are loading a shared library that the maintainer has
-    // published.  The caller is responsible for providing a valid path.
+fn load_shim(path: OsString) -> Result<Shim, PylonError> {
+    // SAFETY: the configured shim and the system loader's search locations
+    // must be trusted. Library initialization precedes ABI validation.
     let lib = unsafe { libloading::Library::new(&path) }.map_err(|err| open_error(&path, err))?;
     let symbol_error = |symbol: &str, err: libloading::Error| ShimError::SymbolLoadFailed {
         path: path.clone(),
@@ -255,12 +326,14 @@ pub(crate) fn shim_or_err() -> Result<&'static Shim, PylonError> {
     if let Some(shim) = SHIM.get() {
         return Ok(shim);
     }
-    let default_path = DEFAULT_PATH.lock().unwrap();
+    let mut selection = SELECTION.lock().unwrap();
     // Another thread may have loaded it while this one waited.
     if let Some(shim) = SHIM.get() {
         return Ok(shim);
     }
-    let shim = load_shim(default_path.clone())?;
+    let path = selection.path();
+    *selection = Selection::Started(path.clone());
+    let shim = load_shim(path)?;
     Ok(SHIM.get_or_init(|| shim))
 }
 
@@ -350,33 +423,5 @@ mod tests {
         let newer_size = size_of::<ShimApi>() + size_of::<usize>();
         let newer = copy_table(EXPECTED_CABI_VERSION, newer_size, all + 1).unwrap();
         assert!(newer.wait_object_dup_fd.is_some());
-    }
-
-    #[test]
-    fn environment_variable_wins_over_default_path() {
-        let env = || Some(OsString::from("from-env"));
-        let default = || Some(OsString::from("from-program"));
-        assert_eq!(choose_path(env(), default()), "from-env");
-        assert_eq!(choose_path(env(), None), "from-env");
-        assert_eq!(choose_path(None, default()), "from-program");
-        assert_eq!(choose_path(None, None), *default_library_name());
-    }
-
-    #[test]
-    fn default_path_is_refused_when_too_late_or_different() {
-        let (a, b) = (OsString::from("a"), OsString::from("b"));
-        let loaded = OsString::from("from-env");
-        check_default_path(&a, None, None).unwrap();
-        assert!(matches!(
-            check_default_path(&a, None, Some(&loaded)),
-            Err(PylonError::ShimAlreadyLoaded { path, loaded_path }) if path == a && loaded_path == loaded
-        ));
-        for loaded_path in [None, Some(&loaded)] {
-            check_default_path(&a, Some(&a), loaded_path).unwrap();
-            assert!(matches!(
-                check_default_path(&b, Some(&a), loaded_path),
-                Err(PylonError::DefaultShimPathAlreadySet { path, existing }) if path == b && existing == a
-            ));
-        }
     }
 }

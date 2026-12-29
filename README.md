@@ -87,8 +87,13 @@ removal detection.
   `ShimCallFailed` now carries `kind` in place of `callsite`. Use
   `PylonError::kind()` to classify shim failures. The `source` field
   of `DlOpenFailed` now holds an error object instead of a string.
-- Replace matches on `PylonError::Msg` with `DefaultShimPathAlreadySet`,
-  `ShimAlreadyLoaded`, `NonUtf8Path`, or `NoTokioRuntime` as appropriate.
+- Replace `set_default_shim_path(path)?` with
+  `ShimConfig::new().path(path).install()?`. Install once at startup.
+  A second installation is an error even if the path is the same.
+- Replace matches on `PylonError::Msg` with the appropriate variant.
+  Configuration errors are `AbsoluteShimPathRequired`, `ShimConfigAlreadyInstalled`
+  and `ShimLoadStarted`. Feature files and streams can return `NonUtf8Path`
+  and `NoTokioRuntime`, respectively.
 - `ShimInfo::build_info` is now a `String` and always present.
 
 ## Versions
@@ -362,29 +367,50 @@ cargo run --example grab
 
 ### How the shim is found
 
-The crate loads the first of these that is given:
+Most applications need no configuration. By default the crate selects
+the first available name in this order.
 
-1. the library named by the `PYLON_CABI` environment variable;
-2. the path the program gave to `pylon_shimload::set_default_shim_path()`;
-3. the platform's default library name (`libpylon-cabi.so.2` on Linux,
-   `libpylon-cabi.2.dylib` on macOS, `pylon-cabi-2.dll` on Windows), looked up
-   in the standard system library locations. The `2` is the ABI version.
+1. The value of `PYLON_CABI`, if set and allowed.
+2. The path supplied through `ShimConfig::path`, if given.
+3. The platform default (`libpylon-cabi.so.2` on Linux,
+   `libpylon-cabi.2.dylib` on macOS, `pylon-cabi-2.dll` on Windows).
+   It is looked up in the platform loader's search path.
 
-If the library that is chosen cannot be loaded, that is an error, and the crate
-does not go on to the next one.
+The application can install one configuration before starting camera
+threads. Installation selects the name immediately and defers loading
+until first use. Without explicit configuration, the first load attempt
+selects the name. Even if loading fails, this choice is final. Retrying
+uses the same name without falling back to another one.
 
-A program that ships its own copy of the shim gives its path once at startup,
-before it uses anything else in this crate. Users can still choose another shim
-with `PYLON_CABI`:
+`shim_path()` previews the selection without loading or locking it in.
+`shim_info()?` loads the library and checks its ABI.
+
+### Bundled shims and signed applications
+
+To require a bundled shim, pass an absolute path in a trusted installation
+directory and disable the environment override. Propagate any installation
+error before using the crate.
 
 ```rust
-let exe = std::env::current_exe()?;
-pylon_shimload::set_default_shim_path(exe.with_file_name("libpylon-cabi.so.2"))?;
+use pylon_shimload::{PylonResult, ShimConfig};
+
+fn configure_camera_support(shim: &std::path::Path) -> PylonResult<()> {
+    ShimConfig::new()
+        .path(shim)
+        .allow_env_override(false)
+        .install()
+}
 ```
 
-The shim is loaded once, when it is first needed. Giving a path after that is
-an error. `pylon_shimload::shim_path()` returns the library that will be loaded,
-or was loaded, without loading it.
+Omit `.allow_env_override(false)` to let users choose a different shim via
+`PYLON_CABI`. This setting controls only the crate's choice of shim. It
+does not authenticate the file or disable OS loader settings for its
+dependencies. Keep the installation directory and dependencies protected.
+
+On macOS, plan for
+[Hardened Runtime library validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
+for the shim **and** the Basler libraries it loads. Signing the shim with
+your team's identity alone may leave the external framework ineligible.
 
 ### On macOS
 

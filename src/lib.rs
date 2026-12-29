@@ -5,10 +5,9 @@
 //! to the Pylon library at compile time, and also allows it to be used with
 //! different versions of the Pylon library without recompilation.
 //!
-//! The shim that is loaded is the one named by the `PYLON_CABI` environment
-//! variable, or else the one the program gave to [`set_default_shim_path`], or
-//! else the platform's default library name, looked up in the standard library
-//! locations.
+//! By default the crate loads the shim named by `PYLON_CABI`, or the platform
+//! default if unset. Applications that bundle a shim can install a [`ShimConfig`]
+//! at startup to select a trusted path and disable that override.
 //!
 //! # Threads
 //!
@@ -66,6 +65,7 @@ use ffi::WaitFor;
 use ffi::{CameraHandle, Handle, Object, op};
 pub use node::{BooleanNode, CommandNode, EnumNode, FloatNode, IntegerNode, NodeMap, StringNode};
 use runtime_impl::RuntimeLease;
+pub use shim_loader::ShimConfig;
 
 mod error;
 #[allow(unsafe_code)]
@@ -242,10 +242,7 @@ pub fn version() -> PylonResult<PylonVersion> {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ShimInfo {
-    /// The path or library name the shim was loaded with. This is the value of
-    /// the `PYLON_CABI` environment variable if it was set, or else the path
-    /// given to [`set_default_shim_path`], or else the platform's default
-    /// library name.
+    /// The path or library name selected for loading, as returned by [`shim_path`].
     pub path: std::ffi::OsString,
     /// The ABI version reported by the shim.
     pub abi_version: u32,
@@ -266,51 +263,11 @@ impl ShimInfo {
     }
 }
 
-/// Sets the shim library to load if the `PYLON_CABI` environment variable is
-/// not set.
+/// Returns the selected shim path or library name without loading it.
 ///
-/// This is for programs that come with their own copy of the shim. The shim is
-/// the one named by `PYLON_CABI`, or else the one at `path`, or else the
-/// platform's default library name. If `PYLON_CABI` or `path` names a library
-/// that cannot be loaded, that is an error, and the next one is not tried.
-///
-/// Give an absolute path. As with `PYLON_CABI`, a bare file name is looked up
-/// in the system's library locations and not in the current directory.
-///
-/// The shim is loaded when it is first needed, so call this before anything
-/// else in this crate except [`shim_path`]. It does not load the shim or check
-/// that `path` exists.
-///
-/// Giving the same path again succeeds even after the shim is loaded.
-///
-/// # Errors
-///
-/// The default stays unchanged on error.
-///
-/// - [`PylonError::DefaultShimPathAlreadySet`] if a different default was given.
-/// - [`PylonError::ShimAlreadyLoaded`] if the shim was loaded before a default was given.
-///
-/// # Example
-///
-/// ```no_run
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let exe = std::env::current_exe()?;
-/// pylon_shimload::set_default_shim_path(exe.with_file_name("libpylon-cabi.so.2"))?;
-/// println!("{:?}", pylon_shimload::version()?);
-/// # Ok(())
-/// # }
-/// ```
-pub fn set_default_shim_path(path: impl Into<std::ffi::OsString>) -> PylonResult<()> {
-    shim_loader::set_default_path(path.into())
-}
-
-/// Returns the path or library name of the shim, without loading it.
-///
-/// If the shim is loaded, this is what it was loaded with, as in
-/// [`ShimInfo::path`]. Otherwise it is what would be loaded now, by the rule
-/// described at [`set_default_shim_path`]. The library may not exist, and a
-/// bare library name is returned as such and not as the file the system would
-/// find for it.
+/// Before [`ShimConfig::install`] or the first load attempt, this previews
+/// the default choice without locking it in. A bare name is returned as
+/// given. This function does not resolve it or check that the file exists.
 pub fn shim_path() -> std::ffi::OsString {
     shim_loader::shim_path()
 }

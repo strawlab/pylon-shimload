@@ -15,21 +15,23 @@ pub type PylonResult<T> = Result<T, PylonError>;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum PylonError {
-    /// A different default was already given to [`crate::set_default_shim_path`].
+    /// [`crate::ShimConfig`] disabled overrides without supplying an absolute path.
     #[non_exhaustive]
-    DefaultShimPathAlreadySet {
-        /// The requested default.
-        path: OsString,
-        /// The previously configured default, even if overridden by `PYLON_CABI`.
-        existing: OsString,
+    AbsoluteShimPathRequired {
+        /// The supplied path, if any.
+        path: Option<std::path::PathBuf>,
     },
-    /// The shim was loaded before a default path was configured.
+    /// The application already installed a configuration.
     #[non_exhaustive]
-    ShimAlreadyLoaded {
-        /// The requested default.
+    ShimConfigAlreadyInstalled {
+        /// The path or library name selected by the installed configuration.
         path: OsString,
-        /// The path or library name used to load the shim.
-        loaded_path: OsString,
+    },
+    /// A load attempt has already fixed the shim selection.
+    #[non_exhaustive]
+    ShimLoadStarted {
+        /// The path or library name used for the load attempt.
+        path: OsString,
     },
     /// A feature file path cannot be passed to pylon as UTF-8.
     #[non_exhaustive]
@@ -142,14 +144,25 @@ impl ErrorKind {
 impl fmt::Display for PylonError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            PylonError::DefaultShimPathAlreadySet { path, existing } => write!(
-                f,
-                "cannot set the default shim path to {path:?}: it was already set to {existing:?}"
-            ),
-            PylonError::ShimAlreadyLoaded { path, loaded_path } => write!(
-                f,
-                "cannot set the default shim path to {path:?}: the shim is already loaded from {loaded_path:?}"
-            ),
+            PylonError::AbsoluteShimPathRequired { path } => {
+                f.write_str("disabling PYLON_CABI requires an absolute shim path")?;
+                if let Some(path) = path {
+                    write!(f, ", got {path:?}")?;
+                }
+                Ok(())
+            }
+            PylonError::ShimConfigAlreadyInstalled { path } => {
+                write!(
+                    f,
+                    "a shim configuration selecting {path:?} is already installed"
+                )
+            }
+            PylonError::ShimLoadStarted { path } => {
+                write!(
+                    f,
+                    "cannot configure the shim after attempting to load {path:?}"
+                )
+            }
             PylonError::NonUtf8Path { path } => write!(f, "the path {path:?} is not valid UTF-8"),
             PylonError::NoTokioRuntime => {
                 f.write_str("InstantCamera::stream() requires a Tokio runtime on Unix")

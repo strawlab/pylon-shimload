@@ -35,6 +35,7 @@ check_nodes!(
 );
 
 assert_impl_all!(GrabOptions: Send, Sync, Unpin, Clone, Debug, Default, Eq, Hash);
+assert_impl_all!(ShimConfig: Send, Sync, Unpin, Clone, Debug, Default);
 assert_impl_all!(ShimInfo: Send, Sync, Unpin, Clone, Debug);
 assert_impl_all!(PylonVersion: Send, Sync, Unpin, Copy, Debug, Ord, Hash);
 assert_impl_all!(GrabStrategy: Send, Sync, Unpin, Copy, Debug, Eq, Hash);

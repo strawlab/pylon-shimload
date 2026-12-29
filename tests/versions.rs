@@ -1,4 +1,4 @@
-use pylon_shimload::{CRATE_VERSION, shim_info, version};
+use pylon_shimload::{CRATE_VERSION, PylonError, ShimConfig, shim_info, version};
 
 #[test]
 #[ignore = "needs a shim"]
@@ -6,6 +6,10 @@ fn all_versions_can_be_read() {
     assert!(CRATE_VERSION.starts_with("0."));
 
     let shim = shim_info().unwrap();
+    assert!(matches!(
+        ShimConfig::new().install(),
+        Err(PylonError::ShimLoadStarted { path, .. }) if path == shim.path
+    ));
     let field = |name| shim.build_info_field(name).unwrap();
     assert_eq!(field("abi"), shim.abi_version.to_string());
     assert!(!field("source").is_empty());
