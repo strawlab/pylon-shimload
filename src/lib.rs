@@ -1,9 +1,46 @@
-//! Runtime-loaded Rust bindings for Basler Pylon cameras.
+//! Control Basler cameras and capture images in Rust.
 //!
-//! This crate loads a C ABI shim library at runtime. The shim library links
-//! against the Pylon C++ SDK. This allows the crate to be used without linking
-//! to the Pylon library at compile time, and also allows it to be used with
-//! different versions of the Pylon library without recompilation.
+//! Use [`enumerate_devices`] to find cameras or [`create_first_device`] to
+//! use the first one available. Each [`InstantCamera`] gives you access to
+//! camera settings such as exposure time and pixel format through its
+//! [node map](InstantCamera::node_map).
+//!
+//! You can capture a single image or a sequence of images. Enable the
+//! `stream` feature to receive images asynchronously with Tokio.
+//!
+//! # Capture one image
+//!
+//! ```no_run
+//! use pylon_shimload::{create_first_device, GrabOptions, GrabResult, TimeoutHandling};
+//!
+//! # fn main() -> pylon_shimload::PylonResult<()> {
+//! let camera = create_first_device()?;
+//! camera.open()?;
+//! camera.start_grabbing(&GrabOptions::default().count(1))?;
+//!
+//! let mut result = GrabResult::new()?;
+//! if camera.retrieve_result(5000, &mut result, TimeoutHandling::ThrowException)? {
+//!     if result.grab_succeeded()? {
+//!         let image = result.buffer()?;
+//!         println!("{} × {} pixels, {} bytes", result.width()?, result.height()?, image.len());
+//!     } else {
+//!         eprintln!("Grab failed: {}", result.error_description()?);
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`GrabResult::buffer`] borrows the image bytes without copying them.
+//! To capture a sequence, reuse the same [`GrabResult`] after you finish
+//! processing each image.
+//!
+//! # Runtime setup
+//!
+//! You can build your application without installing the pylon SDK. To run
+//! it, install the Basler pylon runtime and a compatible shim library.
+//! The shim connects the crate to the pylon C++ SDK. Switching to a shim
+//! for another pylon version requires no recompilation of your application.
 //!
 //! By default the crate loads the shim named by `PYLON_CABI`, or the platform
 //! default if unset. Applications that bundle a shim can install a [`ShimConfig`]
