@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/strawlab/pylon-shimload/compare/v0.1.3...v0.2.0) - 2026-12-29
+
+### Added
+
+- [**breaking**] do not search PATH for the DLLs of pylon on Windows (Codex GPT-5)
+- [**breaking**] replace set_default_shim_path with ShimConfig (Codex GPT-5)
+- document and check public trait guarantees (Codex GPT-5)
+- [**breaking**] give grab streams exclusive access to results (Codex GPT-5)
+- let several threads use a camera at the same time (Claude Opus 5.6)
+- [**breaking**] give the async stream a type of its own (Claude Opus 5.6)
+- [**breaking**] use shim ABI 2 and give nodes the lifetime of their camera (Claude Opus 5.6)
+- [**breaking**] give the errors sources and readable messages (Claude Opus 5.6)
+- [**breaking**] tidy the signatures of nodes, node maps and device infos (Claude Opus 5.6)
+- [**breaking**] remove runtime::shutdown() (Claude Opus 5.6)
+
+### Fixed
+
+- keep grab streams from consuming a later acquisition (Codex GPT-5)
+- reject null string entries and test FFI ownership (Codex GPT-5)
+- guarantee initialized bytes in GrabResult::buffer() (Codex GPT-5)
+
+### Other
+
+- explain GenTL plugin security and USB3 shutdown workaround (Codex GPT-5)
+- explain thread-local node map construction (Codex GPT-5)
+- identify PYLON_CABI as an environment variable (Codex GPT-5)
+- introduce camera control and image capture before runtime setup (Codex GPT-5)
+- add checksums of the ABI 2 shims (Codex GPT-5)
+- correct what differs between USB and GigE cameras (Claude Opus 5.6)
+- say what happens when a camera is unplugged (Claude Opus 5.6)
+- [**breaking**] remove runtime::version(), a duplicate of version() (Claude Opus 5.6)
+- test the MSRV and run mock shim tests under Miri (Codex GPT-5)
+- freeze the ABI 2 shim baseline (Codex GPT-5)
+- [**breaking**] replace message-only errors with typed variants (Codex GPT-5)
+- [**breaking**] make node map and node construction infallible (Codex GPT-5)
+- [**breaking**] decouple public enums from shim codes (Codex GPT-5)
+- exercise concurrent camera and runtime access with the mock shim (Codex GPT-5)
+- run mock shim tests in a separate step (Codex GPT-5)
+- check runtime and handle lifetimes with a mock shim (Codex GPT-5)
+- show on docs.rs which items need the stream feature (Claude Opus 5.6)
+- add badges to the README (Claude Opus 5.6)
+- name some functions as in the C++ API (Claude Opus 5.6)
+- time_stamp() is also 0 with firmware version 2.4.2 (Claude Opus 5.6)
+- say how to upgrade from 0.1 (Claude Opus 5.6)
+- run the tests and clippy (Claude Opus 5.6)
+
 ## [0.1.3](https://github.com/strawlab/pylon-shimload/compare/v0.1.2...v0.1.3) - 2026-12-27
 
 ### Added
