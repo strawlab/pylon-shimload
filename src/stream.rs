@@ -106,9 +106,10 @@ impl InstantCamera {
     ///
     /// # Timeouts and unplugged cameras
     ///
-    /// The stream waits for the next image without a time limit, also when the
-    /// camera was unplugged. To limit the wait, put a timeout around it. No image is
-    /// lost when a wait is canceled. Pylon can take a few seconds to notice that a
+    /// The stream waits for the next image without a time limit. When the camera is
+    /// unplugged, the stream may return an error, but it can also go on waiting, for
+    /// example with a GigE camera. To limit the wait, put a timeout around it. No image
+    /// is lost when a wait is canceled. Pylon can take a few seconds to notice that a
     /// camera is gone, so check again after each timeout:
     ///
     /// ```no_run

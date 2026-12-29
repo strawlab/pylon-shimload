@@ -102,16 +102,18 @@ A program can ask for the versions of everything that is involved:
 | the ABI of the shim                  | `shim_info()?.abi_version`                   |
 | the pylon the shim was compiled with | `shim_info()?.build_info_field("pylon-sdk")` |
 | the source revision of the shim      | `shim_info()?.build_info_field("source")`    |
-| the camera                           | `device_info()?.property_value("DeviceVersion")` |
+| the camera                           | the camera parameter `DeviceVersion`         |
 
 None of them needs a camera, except the last. `cargo run --example show-version`
 prints the others.
 
 `DeviceVersion` is not the version of the camera's firmware. An a2A1920-51gcBAS, for
 example, has the `DeviceVersion` 107823-23 and the firmware version 2.4.0. The
-firmware version is in the camera parameter `DeviceFirmwareVersion`. To read it,
-open the camera and use `node_map().string_node("DeviceFirmwareVersion").value()?`.
-Include it when you report a problem that may depend on the camera.
+firmware version is in the camera parameter `DeviceFirmwareVersion`. To read either,
+open the camera and use, for example,
+`node_map().string_node("DeviceFirmwareVersion").value()?`. Include both when you
+report a problem that may depend on the camera. (GigE cameras also have a
+`DeviceVersion` in their `DeviceInfo`, but USB cameras do not.)
 
 Since pylon 7.5.0, the C++ libraries have a version of their own, and this is what
 `version()` gives: 12.5.2 for the releases 26.10.1 and 26.11.2 of the pylon Software
