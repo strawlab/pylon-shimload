@@ -59,7 +59,9 @@ pub enum PylonError {
         /// Description of which output invariant failed.
         detail: String,
     },
-    /// The shim library could not be opened.
+    /// The shim library could not be loaded: it was not found, or a library
+    /// that it needs was not found. The second is the case when pylon is not
+    /// installed, or when the installed pylon does not match the shim library.
     #[non_exhaustive]
     DlOpenFailed {
         /// The attempted shim library path.
@@ -171,11 +173,21 @@ impl fmt::Display for PylonError {
             PylonError::InvalidShimOutput { op, detail } => {
                 write!(f, "{op} returned an invalid result: {detail}")
             }
-            PylonError::DlOpenFailed { path, source: _ } => write!(
-                f,
-                "could not open the shim library {path:?}. {}",
-                HowToGetShim
-            ),
+            PylonError::DlOpenFailed { path, source: _ } => {
+                write!(
+                    f,
+                    "could not load the shim library {path:?}. Often pylon is not installed, or \
+                     the installed pylon does not match the shim library. "
+                )?;
+                // Windows gives the same reason whichever library is missing.
+                if cfg!(not(windows)) {
+                    f.write_str("The reason given by the system then names a library of pylon. ")?;
+                }
+                write!(
+                    f,
+                    "Otherwise the shim library itself may not have been found. {HowToGetShim}"
+                )
+            }
             PylonError::ShimError(err) => err.fmt(f),
             PylonError::Io(err) => err.fmt(f),
             PylonError::RetrieveInProgress => {

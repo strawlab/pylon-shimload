@@ -363,7 +363,8 @@ mod tests {
     }
 
     /// A shim that cannot be opened is reported with its path on every
-    /// platform, whichever error `libloading` uses there.
+    /// platform, whichever error `libloading` uses there. The message does
+    /// not take for granted that it is the shim which is missing.
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot load dynamic libraries")]
     fn open_failure_names_the_path() {
@@ -371,7 +372,12 @@ mod tests {
         let err = unsafe { libloading::Library::new(&path) }
             .map(|_| ())
             .expect_err("a nonexistent library must not load");
-        match open_error(&path, err) {
+        let err = open_error(&path, err);
+        let message = err.to_string();
+        assert!(message.contains(&format!("{path:?}")), "{message}");
+        assert!(message.contains("pylon is not installed"), "{message}");
+        assert!(message.contains("shim library itself"), "{message}");
+        match err {
             PylonError::DlOpenFailed { path: reported, .. } => assert_eq!(reported, path),
             other => panic!("expected DlOpenFailed, got {:?}", other),
         }
